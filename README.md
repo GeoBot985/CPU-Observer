@@ -1,32 +1,33 @@
 # CPU Observer v0.1
 
-CPU Observer is a Windows 11 x64 Rust terminal application for observing real ETW sampled CPU instruction pointers. Samples are statistical observations, not a complete instruction trace. The application does not emulate execution or generate sample data.
-
-## Current status
-
-Only the CPU-01 native sampling feasibility probe is implemented. The probe starts the NT Kernel Logger ETW session, enables sampled profile and process/thread/image events, consumes real-time event records, reports loss counters, and stops only the session it created. Decoding, explanations, process/module rundown, and the interactive terminal are intentionally gated on successful native sampling validation.
+CPU Observer is a Windows 11 x64 terminal application for observing genuine ETW sampled CPU instruction pointers. Samples are statistical observations, not a complete instruction trace. It does not emulate execution or create synthetic samples.
 
 ## Build
 
-```powershell
-cargo build --release
-```
+    cargo build --target x86_64-pc-windows-msvc --release
+
+Both shipped applications request standard Windows administrator elevation through an embedded manifest. The capture path explicitly enables and verifies SeSystemProfilePrivilege when the right is available. No Windows security policy is changed.
 
 ## Run
 
-System-wide kernel profiling requires an elevated PowerShell or Windows Terminal. Start it with **Run as administrator**, then:
+    .\target\x86_64-pc-windows-msvc\release\cpuobserver.exe
+    .\target\x86_64-pc-windows-msvc\release\cpuobserver.exe --diagnostics
+    .\target\x86_64-pc-windows-msvc\release\cpuobserver.exe --headless --duration 60 --stats-json
 
-```powershell
-.\target\release\cpuobserver.exe --diagnostics
-.\target\release\cpuobserver.exe --headless --duration 60 --stats-json
-```
+Headless mode uses the same ETW session as the terminal and writes aggregate results to evidence/cpu01-last-run.json. It does not save sampled instruction streams. --version prints the build identifier.
 
-`--diagnostics` is read-only and does not create an ETW session. Headless validation uses real Windows ETW; it never substitutes fixture or generated samples. `--stats-json` prints the report and writes `evidence/cpu01-last-run.json`. If another component owns the NT Kernel Logger, CPU Observer reports the conflict and leaves that session untouched.
+Display speed is independent of sampling speed. Use `--speed educational`, `very-slow`, `slow`, `normal`, `fast`, `very-fast`, or `maximum`; maximum displays each sample that reaches the terminal history.
 
-## Current known limitations
+The diagnostic probe uses the same shared ETW capture module:
 
-- Run on the target hardware has not yet been possible because the current process token is not elevated. The actual `StartTraceW` call returned Windows error 5 (access denied).
-- Process/thread/image rundown and sampled-TID-to-PID attribution are not complete.
-- The probe currently does not prove collection across all 16 logical processors or multiple processes.
-- No machine-code resolution, instruction decoding, explanation engine, or interactive TUI is implemented yet.
-- CPU Observer is therefore a feasibility prototype, not a usable instruction viewer.
+    .\target\x86_64-pc-windows-msvc\release\etw_probe.exe
+
+A controlled workload helper creates one CPU-pinned worker per logical processor. For a production attribution check, start that helper before running the observer:
+
+    $workload = Start-Process -PassThru -RedirectStandardOutput ".\evidence\cpu01-workload.log" -FilePath ".\target\x86_64-pc-windows-msvc\release\cpuobserver_workload.exe" -ArgumentList "70"; $observer = Start-Process -Verb RunAs -Wait -PassThru -FilePath (Resolve-Path ".\target\x86_64-pc-windows-msvc\release\cpuobserver.exe").Path -ArgumentList "--headless --duration 60 --stats-json"; $workload.WaitForExit(); Get-Content ".\evidence\cpu01-workload.log"; Get-Content ".\evidence\cpu01-last-run.json"
+
+The observer may display the standard UAC prompt. The workload does not request elevation. The workload log identifies the known instruction-sequence address; the report includes decoded sample counts grouped by process and module. Run `cpuobserver_workload.exe --version` to check its embedded build identifier without starting a workload.
+
+## Milestones and limitations
+
+See docs/MILESTONES.md, docs/ARCHITECTURE.md, and docs/LIMITATIONS.md. Native feasibility evidence from the physical machine was supplied by the project owner and is identified as such.

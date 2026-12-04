@@ -1,0 +1,22 @@
+{
+  "evidence_source": "owner-supplied console output from direct elevated PowerShell execution; not independently executed by Codex",
+  "executable": "target/x86_64-pc-windows-msvc/release/cpuobserver.exe",
+  "status": "samples_captured",
+  "duration_seconds": 60.2492912,
+  "samples_received": 112733,
+  "samples_per_second": 1871.1091492475516,
+  "logical_processors": 16,
+  "unique_logical_processors": 16,
+  "user_address_samples": 91416,
+  "kernel_address_samples": 21317,
+  "etw_events_lost": 0,
+  "real_time_buffers_lost": 0,
+  "distinct_threads_reported": 801,
+  "distinct_processes_reported": 1,
+  "last_sample_pid": 0,
+  "limitations": [
+    "Sampled TID-to-PID mapping is not implemented or validated; distinct process count is not reliable.",
+    "All logical CPUs observed in an ordinary workload, but no controlled affinity workload was used to prove coverage.",
+    "Full console transcript was supplied in chat; this concise report records owner-supplied claims."
+  ]
+}

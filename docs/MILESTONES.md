@@ -1,47 +1,35 @@
 # CPU Observer milestone status
 
-Test date: 2026-12-04 (Africa/Johannesburg)
-Target: Windows 11 Pro x64, build 10.0.26300; AMD Ryzen 9 8945HS with Radeon 780M Graphics; 16 logical processors; stable `x86_64-pc-windows-msvc` Rust toolchain.
+As of 2026-12-04, target Windows 11 x64, AMD Ryzen 9 8945HS, 16 logical processors. Owner-supplied native run output is identified separately from local build and test results.
 
-## CPU-01 — Native sampling feasibility: PARTIAL / BLOCKED ON ELEVATED VALIDATION
+## CPU-01 — Native sampling feasibility: PASS
 
-Implemented a Rust ETW kernel logger probe using a real-time ETW event consumer. It requests sampled-profile, process, thread, and image-load system events and has clean-up logic restricted to a session started by this process. It reports diagnostic JSON and records the last headless result.
+Codex launched the current release with `Start-Process -Verb RunAs` on the Windows 11 x64 target. The report build ID matched the release build. The process was elevated; `SeSystemProfilePrivilege` was present and verified enabled. ETW captured 951,300 genuine samples in 60.44 seconds (15,740/s), including 934,548 user-address and 16,752 kernel-address samples. All 16 logical processors were observed with a controlled helper pinned across all 16. The helper accounted for 342,437 decoded samples; 103 processes and 751 threads were attributed. ETW events, real-time buffers, callback queue and headless retention drops were all zero; `ControlTraceW(STOP)` returned 0. The automated acceptance report says all checks passed. See evidence/cpu01-acceptance.json and evidence/cpu01-last-run.json. This is Codex-executed native evidence, not owner-supplied output.
 
-Evidence:
+The earlier owner-supplied standalone probe and production runs remain retained separately. The first pre-fix Codex run is retained as diagnostic evidence: it demonstrated ETW feasibility but exposed a false top-level elevation flag and callback queue overflow, both corrected before the passing run.
 
-- Windows target compilation succeeded with `cargo check --target x86_64-pc-windows-msvc`.
-- Release compilation succeeded with `cargo build --target x86_64-pc-windows-msvc --release`.
-- `cargo clippy --target x86_64-pc-windows-msvc --all-targets --all-features -- -D warnings` succeeded after correction.
-- `--diagnostics` identified the correct CPU, OS family, 16 logical processors, and `elevated: false`.
-- A five-second genuine ETW start attempt returned Windows error 5 (access denied) at `StartTraceW`; no session was started and no synthetic samples were used.
-- The machine-readable output is retained in `evidence/cpu01-last-run.json`; console output is retained in `evidence/cpu01-attempt-console.txt`.
+## CPU-02 — Machine-code resolution and disassembly: partial implementation
 
-Not yet accepted: multiple-process sampling, user/kernel sample evidence, per-processor distributed workload coverage, validated TID/PID attribution, lifecycle rundown, or session cleanup after a successful run. An elevated rerun is required to continue validation.
+The application attempts read-only instruction-byte reads from sampled processes, maps loaded PE images only after matching machine, timestamp, and image size against the live process header, translates RVAs through PE sections, and selects x86 or x64 decoding mode. It retains byte provenance and leaves failures unresolved. The passing CPU-01 run decoded 928,310 samples from live process memory across 103 processes, including 342,437 samples attributed to the controlled workload module. Loaded kernel-driver names/ranges are queried through PSAPI, but kernel image reconstruction and image-file fallback success remain unverified; process/module lifecycle identity still uses periodic snapshots rather than ETW rundown. CPU-02 remains partial.
 
-## CPU-02 — Machine-code resolution and disassembly: NOT STARTED
+## CPU-03 — Explanation engine: partial implementation
 
-Blocked by CPU-01 gate.
+Structured decoded mnemonic and operand data drive explanations for common data movement, arithmetic, comparisons, branches, calls/returns, stack operations, and selected SIMD/system instructions. Other decoded instructions display a deterministic fallback. A generated matrix checks 2,304 register-form encodings and more than 200 unique decoded forms. The controlled native desktop/workload run measured 99.953% explanation coverage over 928,310 successfully decoded instructions. CPU-03 acceptance is met for this measured workload; coverage across other representative sessions remains unmeasured.
 
-## CPU-03 — Explanation engine: NOT STARTED
+## CPU-04 — Interactive terminal: partial implementation
 
-Blocked by CPU-01 gate.
+The Ratatui terminal consumes a bounded channel of real ETW samples, retains up to a configurable 100,000-entry default history, and provides freeze, display speed including maximum, history, explanation, color, address, module, selected-sample details, help, and clean quit controls including Ctrl+C. Automated tests cover narrow and wide layout recomputation, speed parsing, and quit-key handling. Interactive native use, real terminal resizing, and terminal restoration under interruption remain unvalidated.
 
-## CPU-04 — Interactive terminal: NOT STARTED
+## CPU-05 — Optimisation and production validation: not complete
 
-Blocked by CPU-01 gate.
+The Windows release executable and diagnostic probe build. Formatting, strict Clippy, and twenty-two debug/release unit tests pass. Headless reports process CPU share of total machine capacity plus working-set/private-byte measurements. A 60-minute stability run, actual overhead/RSS measurements, lifecycle stress, session-conflict validation, packaged release checks, and performance-target measurements remain outstanding.
 
-## CPU-05 — Optimisation and production validation: NOT STARTED
+## Build, evidence, and direct validation
 
-Blocked by earlier milestones.
+Both shipped executables embed requireAdministrator. Test harnesses do not. Rebuilt binaries carry a nanosecond-based build identifier; the headless JSON includes it. The latest local build and test evidence is evidence/cpu-development-validation.json.
 
-## Source revision
+Run this single PowerShell command from the project root for current-build, elevated, controlled multi-process acceptance. It starts the CPU-pinned helper, launches the production executable with the standard UAC mechanism, checks real samples, enabled profiling privilege, clean shutdown, processor coverage, multi-process attribution, decoded helper samples, and build identity, then saves both raw and acceptance reports:
 
-Initial specification commit: `380a56c docs: establish CPU Observer specification`.
+    $ErrorActionPreference='Stop'; $root=(Get-Location).Path; $release=Join-Path $root 'target\x86_64-pc-windows-msvc\release'; $build=Get-ChildItem (Join-Path $release 'build\cpuobserver-*\output') | Sort-Object LastWriteTime -Descending | Select-Object -First 1; $expected=(Get-Content $build.FullName | Where-Object { $_ -match 'ETW_PROBE_BUILD_ID=' } | Select-Object -First 1) -replace '^.*ETW_PROBE_BUILD_ID=',''; $workloadLog=Join-Path $root 'evidence\cpu01-workload.log'; $workload=Start-Process -PassThru -RedirectStandardOutput $workloadLog -FilePath (Join-Path $release 'cpuobserver_workload.exe') -ArgumentList '70'; try { $observer=Start-Process -Verb RunAs -Wait -PassThru -FilePath (Join-Path $release 'cpuobserver.exe') -ArgumentList '--headless --duration 60 --stats-json' } finally { $workload.WaitForExit() }; $report=Get-Content (Join-Path $root 'evidence\cpu01-last-run.json') -Raw | ConvertFrom-Json; $helperSamples=$report.pipeline.decoded_samples_by_module.'cpuobserver_workload.exe'; $checks=[ordered]@{build_id_matches=($report.build_id -eq $expected);samples_captured=($report.samples_received -gt 0);elevated=($report.elevated -eq $true);system_profile_privilege_enabled=($report.privilege_diagnostics.SeSystemProfilePrivilege.enabled -eq $true);clean_etw_shutdown=($report.session_shutdown_return -eq 0);zero_etw_and_queue_loss=($report.etw_events_lost -eq 0 -and $report.real_time_buffers_lost -eq 0 -and $report.capture_queue_overflow -eq 0 -and $report.pipeline.headless_retention_drops -eq 0);user_and_kernel_samples=($report.user_address_samples -gt 0 -and $report.kernel_address_samples -gt 0);all_logical_processors=($report.unique_logical_processors -eq $report.logical_processors);multiple_processes=($report.distinct_processes -ge 2);decoded_controlled_workload=($helperSamples -gt 0);all_workload_workers_pinned=((Select-String -Path $workloadLog -Pattern 'affinity set').Count -ge $report.logical_processors)}; $result=[ordered]@{expected_build_id=$expected;observer_exit_code=$observer.ExitCode;workload_log=$workloadLog;checks=$checks;accepted=($checks.Values -notcontains $false);raw_report='evidence/cpu01-last-run.json';report=$report}; $result | ConvertTo-Json -Depth 16 | Set-Content -Encoding utf8 (Join-Path $root 'evidence\cpu01-acceptance.json'); $result | ConvertTo-Json -Depth 16; if ($checks.Values -contains $false) { throw 'CPU-01 production acceptance has unmet checks; inspect evidence/cpu01-acceptance.json' }
 
-The implementation and this evidence are currently uncommitted. Record the revision again when the CPU-01 changes are committed.
-
-## Elevated ETW retry (2026-12-04)
-
-The release executable was run from a PowerShell window described as elevated, but `--diagnostics` reported `elevated: false`. The subsequent real `StartTraceW` attempt failed with Windows error 1314 (`ERROR_PRIVILEGE_NOT_HELD`). Microsoft documents `SeSystemProfilePrivilege` / “Profile system performance” as required for profiling; a restricted process may require that user right in addition to elevation. No session was started and the attempt should not be described as successful native sampling.
-
-See `evidence/cpu01-last-run.json` for the structured output. The earlier output captured while `StartTraceW` returned access denied is in `evidence/cpu01-attempt-console.txt`.
+The observer writes evidence/cpu01-last-run.json; the command writes evidence/cpu01-acceptance.json and evidence/cpu01-workload.log. The current-build acceptance run completed with all checks true. It may display the standard Windows UAC prompt and does not change Windows security policy.

@@ -5,6 +5,7 @@ use std::{
     os::windows::ffi::OsStrExt,
     ptr,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::mpsc::{SyncSender, TrySendError},
     thread,
     time::{Duration, Instant},
 };
@@ -15,14 +16,12 @@ use windows_sys::{
         EVENT_TRACE_FLAG_THREAD, EVENT_TRACE_LOGFILEW, EVENT_TRACE_PROPERTIES,
         EVENT_TRACE_REAL_TIME_MODE, EVENT_TRACE_SYSTEM_LOGGER_MODE, OpenTraceW,
         PROCESS_TRACE_MODE_EVENT_RECORD, PROCESS_TRACE_MODE_REAL_TIME, PROCESSTRACE_HANDLE,
-        ProcessTrace, StartTraceW, SystemTraceControlGuid, TRACE_LOGFILE_HEADER,
-        TRACE_PROFILE_INTERVAL, TraceSampledProfileIntervalInfo, TraceSetInformation,
-        WNODE_FLAG_TRACED_GUID,
+        ProcessTrace, StartTraceW, TRACE_LOGFILE_HEADER, WNODE_FLAG_TRACED_GUID,
     },
     core::GUID,
 };
 
-const SESSION: &str = "NT Kernel Logger";
+const SESSION_PREFIX: &str = "CPU Observer ETW Session";
 const ERROR_ACCESS_DENIED: u32 = 5;
 const ERROR_PRIVILEGE_NOT_HELD: u32 = 1314;
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
@@ -37,6 +36,7 @@ static LAST_CPU: AtomicU64 = AtomicU64::new(0);
 static USER_SAMPLES: AtomicU64 = AtomicU64::new(0);
 static KERNEL_SAMPLES: AtomicU64 = AtomicU64::new(0);
 static NON_PROFILE_EVENTS: AtomicU64 = AtomicU64::new(0);
+static UNKNOWN_PID_SAMPLES: AtomicU64 = AtomicU64::new(0);
 static PER_CPU: [AtomicU64; 256] = [const { AtomicU64::new(0) }; 256];
 static PROCESS_IDS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u32>>> =
     std::sync::OnceLock::new();
@@ -45,30 +45,47 @@ static THREAD_IDS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSe
 static THREAD_TO_PROCESS: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<u32, u32>>,
 > = std::sync::OnceLock::new();
+static SAMPLE_SENDER: std::sync::OnceLock<std::sync::Mutex<Option<SyncSender<Sample>>>> =
+    std::sync::OnceLock::new();
+static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+static QUEUE_DROPS: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Debug)]
+pub struct Sample {
+    pub timestamp_raw: i64,
+    pub instruction_pointer: u64,
+    pub thread_id: u32,
+    pub process_id: u32,
+    pub logical_processor: u16,
+}
 
 #[derive(Debug, Serialize)]
 pub struct CaptureStats {
-    status: &'static str,
-    os: String,
-    cpu: String,
-    logical_processors: usize,
-    elevated: bool,
-    duration_seconds: f64,
-    samples_received: u64,
-    samples_per_second: f64,
-    user_address_samples: u64,
-    kernel_address_samples: u64,
-    unique_logical_processors: usize,
-    processor_histogram: Vec<u64>,
-    distinct_processes: u64,
-    distinct_threads: u64,
-    last_sample: Option<SampleEvidence>,
-    non_sample_events: u64,
-    etw_events_lost: u32,
-    real_time_buffers_lost: u32,
-    capture_queue_overflow: u64,
-    notes: Vec<&'static str>,
-    events_by_processor: Vec<u64>,
+    pub build_id: &'static str,
+    pub privilege_diagnostics: serde_json::Value,
+    pub status: &'static str,
+    pub os: String,
+    pub cpu: String,
+    pub logical_processors: usize,
+    pub elevated: bool,
+    pub duration_seconds: f64,
+    pub samples_received: u64,
+    pub samples_per_second: f64,
+    pub user_address_samples: u64,
+    pub kernel_address_samples: u64,
+    pub unique_logical_processors: usize,
+    pub processor_histogram: Vec<u64>,
+    pub distinct_processes: u64,
+    pub distinct_threads: u64,
+    pub unknown_pid_samples: u64,
+    pub last_sample: Option<SampleEvidence>,
+    pub non_sample_events: u64,
+    pub etw_events_lost: u32,
+    pub real_time_buffers_lost: u32,
+    pub session_shutdown_return: u32,
+    pub capture_queue_overflow: u64,
+    pub notes: Vec<&'static str>,
+    pub events_by_processor: Vec<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -92,26 +109,66 @@ pub fn diagnostics() -> Diagnostics {
             .map(usize::from)
             .unwrap_or(1),
         elevated,
-        session: SESSION,
+        session: "CPU Observer ETW Session (unique name per capture)",
         elevation_required: !elevated,
         native_sampling_status: "not_attempted",
         note: "--diagnostics inspects local capabilities only and does not start or alter an ETW session.",
     }
 }
 
+pub fn token_report() -> serde_json::Value {
+    token_diagnostics(false)
+}
+
 #[derive(Debug, Serialize)]
-struct SampleEvidence {
-    instruction_pointer: String,
-    thread_id: u32,
-    process_id: u32,
-    logical_processor: u16,
-    timestamp_raw: i64,
+pub struct SampleEvidence {
+    pub instruction_pointer: String,
+    pub thread_id: u32,
+    pub process_id: u32,
+    pub logical_processor: u16,
+    pub timestamp_raw: i64,
 }
 
 pub fn run(duration: Duration) -> Result<CaptureStats, String> {
+    run_with_samples(duration, None)
+}
+
+pub fn run_with_samples(
+    duration: Duration,
+    sender: Option<SyncSender<Sample>>,
+) -> Result<CaptureStats, String> {
+    *SAMPLE_SENDER
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .unwrap() = sender;
+    let result = run_inner(duration);
+    *SAMPLE_SENDER
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .unwrap() = None;
+    result
+}
+
+fn run_inner(duration: Duration) -> Result<CaptureStats, String> {
     reset_stats();
-    let mut props = Properties::new(SESSION)?;
-    let name = wide(SESSION);
+    refresh_thread_mapping();
+    if STOP_REQUESTED.load(Ordering::Relaxed) {
+        return Err("capture cancelled before ETW session creation".into());
+    }
+    let token = token_diagnostics(true);
+    if token["SeSystemProfilePrivilege"]["enabled"] != true {
+        return Err(format!(
+            "SeSystemProfilePrivilege activation/verification failed: {token}"
+        ));
+    }
+    let session_guid = unique_session_guid()?;
+    let session_name = format!(
+        "{SESSION_PREFIX} {} {}",
+        std::process::id(),
+        guid_string(session_guid)
+    );
+    let mut props = Properties::new(&session_name, session_guid)?;
+    let name = wide(&session_name);
     let mut handle = CONTROLTRACE_HANDLE { Value: 0 };
     let start = unsafe { StartTraceW(&mut handle, name.as_ptr(), props.as_mut_ptr()) };
     if start != 0 {
@@ -122,26 +179,6 @@ pub fn run(duration: Duration) -> Result<CaptureStats, String> {
     }
 
     props.handle = handle.Value;
-    let profile_interval = TRACE_PROFILE_INTERVAL {
-        Source: 0,
-        Interval: 10000,
-    };
-    let interval_result = unsafe {
-        TraceSetInformation(
-            handle,
-            TraceSampledProfileIntervalInfo,
-            (&profile_interval as *const TRACE_PROFILE_INTERVAL).cast(),
-            size_of::<TRACE_PROFILE_INTERVAL>() as u32,
-        )
-    };
-    if interval_result != 0 {
-        stop_owned_session(&mut props, &name);
-        return Err(format!(
-            "ETW session started but Windows rejected the default profile interval ({}). Session was stopped. Try an elevated terminal.",
-            explain_etw_error("TraceSetInformation", interval_result)
-        ));
-    }
-
     let mut logfile = make_logfile(&name);
     let consumer = unsafe { OpenTraceW(&mut logfile) };
     if consumer.Value == u64::MAX {
@@ -164,21 +201,43 @@ pub fn run(duration: Duration) -> Result<CaptureStats, String> {
         })?;
 
     let started = Instant::now();
-    while started.elapsed() < duration {
+    let mut last_thread_refresh = Instant::now();
+    while started.elapsed() < duration && !STOP_REQUESTED.load(Ordering::Relaxed) {
+        if last_thread_refresh.elapsed() >= Duration::from_millis(500) {
+            refresh_thread_mapping();
+            last_thread_refresh = Instant::now();
+        }
         thread::sleep(Duration::from_millis(100));
     }
     RUNNING.store(false, Ordering::Relaxed);
-    stop_owned_session(&mut props, &name);
+    let stop_return = stop_owned_session(&mut props, &name);
     let process_result = consumer_thread
         .join()
         .map_err(|_| "ETW consumer thread panicked".to_string())?;
     if process_result != 0 {
         return Err(explain_etw_error("ProcessTrace", process_result));
     }
+    if stop_return != 0 {
+        return Err(explain_etw_error("ControlTraceW(STOP)", stop_return));
+    }
 
     let events_lost = unsafe { (*props.props).EventsLost };
     let buffers_lost = unsafe { (*props.props).RealTimeBuffersLost };
-    Ok(collect_stats(started.elapsed(), events_lost, buffers_lost))
+    Ok(collect_stats(
+        started.elapsed(),
+        events_lost,
+        buffers_lost,
+        stop_return,
+        token,
+    ))
+}
+
+pub fn request_stop() {
+    STOP_REQUESTED.store(true, Ordering::Relaxed);
+}
+
+pub fn queue_overflow_count() -> u64 {
+    QUEUE_DROPS.load(Ordering::Relaxed)
 }
 
 unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
@@ -218,11 +277,15 @@ unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
     if let Some(counter) = PER_CPU.get(cpu as usize) {
         counter.fetch_add(1, Ordering::Relaxed);
     }
-    PROCESS_IDS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap()
-        .insert(pid);
+    if pid != 0 {
+        PROCESS_IDS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .insert(pid);
+    } else {
+        UNKNOWN_PID_SAMPLES.fetch_add(1, Ordering::Relaxed);
+    }
     THREAD_IDS
         .get_or_init(Default::default)
         .lock()
@@ -232,6 +295,20 @@ unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
         KERNEL_SAMPLES.fetch_add(1, Ordering::Relaxed);
     } else {
         USER_SAMPLES.fetch_add(1, Ordering::Relaxed);
+    }
+    let sample = Sample {
+        timestamp_raw: header.TimeStamp,
+        instruction_pointer: canonical_ip,
+        thread_id: sample_tid,
+        process_id: pid,
+        logical_processor: cpu as u16,
+    };
+    if let Some(sender) = SAMPLE_SENDER
+        .get()
+        .and_then(|lock| lock.lock().ok()?.clone())
+        && matches!(sender.try_send(sample), Err(TrySendError::Full(_)))
+    {
+        QUEUE_DROPS.fetch_add(1, Ordering::Relaxed);
     }
     SAMPLES.fetch_add(1, Ordering::Relaxed);
 }
@@ -256,7 +333,7 @@ struct Properties {
 }
 
 impl Properties {
-    fn new(session: &str) -> Result<Self, String> {
+    fn new(session: &str, session_guid: GUID) -> Result<Self, String> {
         let name = wide(session);
         let offset = size_of::<EVENT_TRACE_PROPERTIES>();
         let byte_len = offset + name.len() * size_of::<u16>();
@@ -264,8 +341,8 @@ impl Properties {
         let props = storage.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>();
         unsafe {
             ptr::write_bytes(props.cast::<u8>(), 0, byte_len);
-            (*props).Wnode.BufferSize = byte_len as u32;
-            (*props).Wnode.Guid = SystemTraceControlGuid;
+            (*props).Wnode.BufferSize = (storage.len() * size_of::<u64>()) as u32;
+            (*props).Wnode.Guid = session_guid;
             (*props).Wnode.ClientContext = 1; // QPC timestamp clock
             (*props).Wnode.Flags = WNODE_FLAG_TRACED_GUID;
             (*props).BufferSize = 64;
@@ -296,14 +373,49 @@ impl Properties {
     }
 }
 
-fn stop_owned_session(props: &mut Properties, name: &[u16]) {
+fn unique_session_guid() -> Result<GUID, String> {
+    let mut guid = GUID::default();
+    let result = unsafe { windows_sys::Win32::System::Com::CoCreateGuid(&mut guid) };
+    if result != 0 {
+        return Err(format!(
+            "CoCreateGuid failed with HRESULT 0x{:08X}",
+            result as u32
+        ));
+    }
+    Ok(guid)
+}
+
+fn guid_string(guid: GUID) -> String {
+    format!(
+        "{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
+        guid.data1,
+        guid.data2,
+        guid.data3,
+        guid.data4[0],
+        guid.data4[1],
+        guid.data4[2],
+        guid.data4[3],
+        guid.data4[4],
+        guid.data4[5],
+        guid.data4[6],
+        guid.data4[7]
+    )
+}
+
+fn stop_owned_session(props: &mut Properties, name: &[u16]) -> u32 {
     let handle = CONTROLTRACE_HANDLE {
         Value: props.handle,
     };
-    let _ = unsafe { ControlTraceW(handle, name.as_ptr(), props.props, EVENT_TRACE_CONTROL_STOP) };
+    unsafe { ControlTraceW(handle, name.as_ptr(), props.props, EVENT_TRACE_CONTROL_STOP) }
 }
 
-fn collect_stats(elapsed: Duration, lost: u32, realtime_lost: u32) -> CaptureStats {
+fn collect_stats(
+    elapsed: Duration,
+    lost: u32,
+    realtime_lost: u32,
+    stop_return: u32,
+    privilege_diagnostics: serde_json::Value,
+) -> CaptureStats {
     let samples = SAMPLES.load(Ordering::Relaxed);
     let cpu_count = std::thread::available_parallelism()
         .map(usize::from)
@@ -316,6 +428,8 @@ fn collect_stats(elapsed: Duration, lost: u32, realtime_lost: u32) -> CaptureSta
     let distinct_cpus = histogram.iter().filter(|&&count| count > 0).count();
     let last_ip = LAST_IP.load(Ordering::Relaxed);
     CaptureStats {
+        build_id: env!("ETW_PROBE_BUILD_ID"),
+        privilege_diagnostics,
         status: if samples > 0 {
             "samples_captured"
         } else {
@@ -340,6 +454,7 @@ fn collect_stats(elapsed: Duration, lost: u32, realtime_lost: u32) -> CaptureSta
             .get()
             .map(|s| s.lock().unwrap().len() as u64)
             .unwrap_or(0),
+        unknown_pid_samples: UNKNOWN_PID_SAMPLES.load(Ordering::Relaxed),
         last_sample: (samples > 0).then(|| SampleEvidence {
             instruction_pointer: format!("0x{last_ip:016X}"),
             thread_id: LAST_TID.load(Ordering::Relaxed) as u32,
@@ -350,12 +465,13 @@ fn collect_stats(elapsed: Duration, lost: u32, realtime_lost: u32) -> CaptureSta
         non_sample_events: NON_PROFILE_EVENTS.load(Ordering::Relaxed),
         etw_events_lost: lost,
         real_time_buffers_lost: realtime_lost,
-        capture_queue_overflow: 0,
+        session_shutdown_return: stop_return,
+        capture_queue_overflow: QUEUE_DROPS.load(Ordering::Relaxed),
         notes: vec![
-            "CPU-01 probe only: lifecycle event rundown and sampled TID-to-PID attribution remain incomplete; PID is reported as 0 when unknown.",
-            "Per-CPU histogram is collected; distinct PID/TID sets are preliminary and require lifecycle validation.",
+            "Production capture is real ETW sampled-profile data; samples are not a complete instruction trace.",
+            "PID attribution uses periodic system thread snapshots plus live thread queries; unknown PIDs are reported as 0 and lifecycle rundown is not decoded.",
+            "Per-CPU histogram reports sampled CPUs; controlled affinity coverage depends on the workload used for this run.",
             "User/kernel classification is an address-range heuristic and is reported as such.",
-            "ETW profiling interval configuration may be denied or unsupported on this machine.",
         ],
         events_by_processor: histogram,
     }
@@ -371,9 +487,11 @@ fn reset_stats() {
         &USER_SAMPLES,
         &KERNEL_SAMPLES,
         &NON_PROFILE_EVENTS,
+        &UNKNOWN_PID_SAMPLES,
     ] {
         value.store(0, Ordering::Relaxed);
     }
+    QUEUE_DROPS.store(0, Ordering::Relaxed);
     for counter in &PER_CPU {
         counter.store(0, Ordering::Relaxed);
     }
@@ -395,9 +513,61 @@ fn reset_stats() {
 }
 
 fn sample_process_id(tid: u32) -> Option<u32> {
-    THREAD_TO_PROCESS
+    if let Some(pid) = THREAD_TO_PROCESS
         .get()
         .and_then(|map| map.lock().ok()?.get(&tid).copied())
+    {
+        return Some(pid);
+    }
+    use windows_sys::Win32::System::Threading::{
+        GetProcessIdOfThread, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+    };
+    let thread = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, tid) };
+    if thread.is_null() {
+        return None;
+    }
+    let pid = unsafe { GetProcessIdOfThread(thread) };
+    unsafe {
+        windows_sys::Win32::Foundation::CloseHandle(thread);
+    }
+    if pid == 0 {
+        return None;
+    }
+    THREAD_TO_PROCESS
+        .get_or_init(Default::default)
+        .lock()
+        .ok()?
+        .insert(tid, pid);
+    Some(pid)
+}
+
+fn refresh_thread_mapping() {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE || snapshot.is_null() {
+        return;
+    }
+    let mut fresh = std::collections::HashMap::new();
+    let mut entry = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    let mut ok = unsafe { Thread32First(snapshot, &mut entry) };
+    while ok != 0 {
+        if entry.th32ThreadID != 0 && entry.th32OwnerProcessID != 0 {
+            fresh.insert(entry.th32ThreadID, entry.th32OwnerProcessID);
+        }
+        ok = unsafe { Thread32Next(snapshot, &mut entry) };
+    }
+    unsafe { windows_sys::Win32::Foundation::CloseHandle(snapshot) };
+    let mut map = THREAD_TO_PROCESS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap();
+    map.clear();
+    map.extend(fresh);
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -422,19 +592,137 @@ fn explain_etw_error(api: &str, code: u32) -> String {
 }
 
 fn is_elevated() -> bool {
+    token_diagnostics(false)["elevated"]
+        .as_bool()
+        .unwrap_or(false)
+}
+
+fn token_diagnostics(enable_privilege: bool) -> serde_json::Value {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, ERROR_NOT_ALL_ASSIGNED, GetLastError, LUID},
+        Security::{
+            AdjustTokenPrivileges, GetTokenInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
+            SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION, TOKEN_PRIVILEGES,
+            TOKEN_QUERY, TokenElevation, TokenElevationType, TokenPrivileges,
+        },
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
     unsafe {
-        let token = windows_sys::Win32::System::Threading::GetCurrentProcess();
-        let mut elevation = windows_sys::Win32::Security::TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut token = ptr::null_mut();
+        if OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES,
+            &mut token,
+        ) == 0
+        {
+            return serde_json::json!({"error":"OpenProcessToken failed", "win32":GetLastError()});
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
         let mut returned = 0;
-        windows_sys::Win32::Security::GetTokenInformation(
+        let elevation_ok = GetTokenInformation(
             token,
-            windows_sys::Win32::Security::TokenElevation,
-            (&mut elevation as *mut windows_sys::Win32::Security::TOKEN_ELEVATION).cast(),
-            size_of::<windows_sys::Win32::Security::TOKEN_ELEVATION>() as u32,
+            TokenElevation,
+            (&mut elevation as *mut TOKEN_ELEVATION).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
             &mut returned,
-        ) != 0
-            && elevation.TokenIsElevated != 0
+        ) != 0;
+        let mut elevation_type = 0i32;
+        let type_ok = GetTokenInformation(
+            token,
+            TokenElevationType,
+            (&mut elevation_type as *mut i32).cast(),
+            size_of::<i32>() as u32,
+            &mut returned,
+        ) != 0;
+        let name = wide("SeSystemProfilePrivilege");
+        let mut luid = LUID::default();
+        let looked_up = LookupPrivilegeValueW(ptr::null(), name.as_ptr(), &mut luid) != 0;
+        let mut bytes = vec![0u64; 512];
+        let mut size = 0u32;
+        let query_ok = GetTokenInformation(
+            token,
+            TokenPrivileges,
+            bytes.as_mut_ptr().cast(),
+            (bytes.len() * 8) as u32,
+            &mut size,
+        ) != 0;
+        let mut present = false;
+        let mut enabled = false;
+        if query_ok {
+            let tp = bytes.as_ptr().cast::<TOKEN_PRIVILEGES>();
+            let entry_offset = std::mem::offset_of!(TOKEN_PRIVILEGES, Privileges);
+            let required = entry_offset
+                .saturating_add((*tp).PrivilegeCount as usize * size_of::<LUID_AND_ATTRIBUTES>());
+            if size as usize >= required && required <= bytes.len() * size_of::<u64>() {
+                let entries = std::slice::from_raw_parts(
+                    (*tp).Privileges.as_ptr(),
+                    (*tp).PrivilegeCount as usize,
+                );
+                if let Some(state) = privilege_enabled(entries, luid) {
+                    present = true;
+                    enabled = state;
+                }
+            }
+        }
+        let mut adjust_win32 = 0u32;
+        let mut adjust_return = false;
+        if enable_privilege && looked_up && present && !enabled {
+            let state = TOKEN_PRIVILEGES {
+                PrivilegeCount: 1,
+                Privileges: [LUID_AND_ATTRIBUTES {
+                    Luid: luid,
+                    Attributes: SE_PRIVILEGE_ENABLED,
+                }],
+            };
+            windows_sys::Win32::Foundation::SetLastError(0);
+            adjust_return =
+                AdjustTokenPrivileges(token, 0, &state, 0, ptr::null_mut(), ptr::null_mut()) != 0;
+            adjust_win32 = GetLastError();
+        }
+        // AdjustTokenPrivileges may return success while ERROR_NOT_ALL_ASSIGNED is
+        // set. Re-read TokenPrivileges from this exact process token to verify the
+        // final enabled bit instead of trusting the API's BOOL return value.
+        if looked_up {
+            let mut verify = vec![0u64; 512];
+            let mut verify_size = 0u32;
+            if GetTokenInformation(
+                token,
+                TokenPrivileges,
+                verify.as_mut_ptr().cast(),
+                (verify.len() * size_of::<u64>()) as u32,
+                &mut verify_size,
+            ) != 0
+            {
+                let tp = verify.as_ptr().cast::<TOKEN_PRIVILEGES>();
+                let entry_offset = std::mem::offset_of!(TOKEN_PRIVILEGES, Privileges);
+                let required = entry_offset.saturating_add(
+                    (*tp).PrivilegeCount as usize * size_of::<LUID_AND_ATTRIBUTES>(),
+                );
+                if verify_size as usize >= required {
+                    let entries = std::slice::from_raw_parts(
+                        (*tp).Privileges.as_ptr(),
+                        (*tp).PrivilegeCount as usize,
+                    );
+                    if let Some(state) = privilege_enabled(entries, luid) {
+                        present = true;
+                        enabled = state;
+                    }
+                }
+            }
+        }
+        CloseHandle(token);
+        serde_json::json!({"elevation_query_ok":elevation_ok,"elevated":elevation.TokenIsElevated!=0,"elevation_type_query_ok":type_ok,"elevation_type":elevation_type,"privileges_query_ok":query_ok,"SeSystemProfilePrivilege":{"lookup_ok":looked_up,"present":present,"enabled":enabled,"activation_attempted":enable_privilege,"adjust_api_return":adjust_return,"adjust_last_error":adjust_win32,"not_all_assigned":adjust_win32==ERROR_NOT_ALL_ASSIGNED}})
     }
+}
+
+fn privilege_enabled(
+    entries: &[windows_sys::Win32::Security::LUID_AND_ATTRIBUTES],
+    luid: windows_sys::Win32::Foundation::LUID,
+) -> Option<bool> {
+    entries
+        .iter()
+        .find(|entry| entry.Luid.LowPart == luid.LowPart && entry.Luid.HighPart == luid.HighPart)
+        .map(|entry| entry.Attributes & windows_sys::Win32::Security::SE_PRIVILEGE_ENABLED != 0)
 }
 
 fn cpu_name() -> String {
@@ -487,3 +775,91 @@ fn guid_equal(a: &GUID, b: &GUID) -> bool {
 
 #[allow(dead_code)]
 fn _record_header_types(_: TRACE_LOGFILE_HEADER, _: PROCESSTRACE_HANDLE) {}
+
+#[cfg(test)]
+mod native_layout_tests {
+    use super::*;
+
+    #[test]
+    fn token_privilege_entries_use_native_luid_and_attributes_stride() {
+        use windows_sys::Win32::Security::{LUID_AND_ATTRIBUTES, TOKEN_PRIVILEGES};
+        assert_eq!(size_of::<LUID_AND_ATTRIBUTES>(), 12);
+        assert_eq!(std::mem::offset_of!(TOKEN_PRIVILEGES, Privileges), 4);
+    }
+
+    #[test]
+    fn privilege_enabled_state_comes_from_the_verified_token_snapshot() {
+        use windows_sys::Win32::{Foundation::LUID, Security::LUID_AND_ATTRIBUTES};
+        let target = LUID {
+            LowPart: 77,
+            HighPart: 3,
+        };
+        let unrelated = LUID {
+            LowPart: 12,
+            HighPart: 0,
+        };
+        let snapshot = [
+            LUID_AND_ATTRIBUTES {
+                Luid: unrelated,
+                Attributes: windows_sys::Win32::Security::SE_PRIVILEGE_ENABLED,
+            },
+            LUID_AND_ATTRIBUTES {
+                Luid: target,
+                Attributes: 0,
+            },
+        ];
+        // Even if AdjustTokenPrivileges returned TRUE, the observed snapshot says disabled.
+        assert_eq!(privilege_enabled(&snapshot, target), Some(false));
+        let activated = [LUID_AND_ATTRIBUTES {
+            Luid: target,
+            Attributes: windows_sys::Win32::Security::SE_PRIVILEGE_ENABLED,
+        }];
+        assert_eq!(privilege_enabled(&activated, target), Some(true));
+        assert_eq!(privilege_enabled(&activated, unrelated), None);
+    }
+
+    #[test]
+    fn etw_session_uses_custom_system_logger_configuration_and_default_interval() {
+        let guid1 = unique_session_guid().unwrap();
+        let guid2 = unique_session_guid().unwrap();
+        assert!(!guid_equal(&guid1, &guid2));
+        let session = format!("{SESSION_PREFIX} test {}", guid_string(guid1));
+        let props = Properties::new(&session, guid1).unwrap();
+        unsafe {
+            assert_eq!(size_of::<EVENT_TRACE_PROPERTIES>(), 120);
+            assert_eq!(std::mem::align_of::<EVENT_TRACE_PROPERTIES>(), 8);
+            assert!(guid_equal(&(*props.props).Wnode.Guid, &guid1));
+            let system_guid = GUID::from_u128(0x9e814aad_3204_11d2_9a82_006008a86939);
+            assert!(!guid_equal(&guid1, &system_guid));
+            assert_eq!(
+                (*props.props).LoggerNameOffset as usize,
+                size_of::<EVENT_TRACE_PROPERTIES>()
+            );
+            assert_eq!((*props.props).LogFileNameOffset, 0);
+            assert_eq!(
+                (*props.props).EnableFlags & EVENT_TRACE_FLAG_PROFILE,
+                EVENT_TRACE_FLAG_PROFILE
+            );
+            assert_eq!(
+                (*props.props).LogFileMode,
+                EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE
+            );
+            assert_eq!(
+                (*props.props).Wnode.BufferSize as usize,
+                props._storage.len() * size_of::<u64>()
+            );
+            assert_eq!((*props.props).Wnode.ClientContext, 1);
+            assert_eq!((*props.props).Wnode.Flags, WNODE_FLAG_TRACED_GUID);
+            assert_eq!((*props.props).BufferSize, 64);
+            assert_eq!((*props.props).MinimumBuffers, 0);
+            assert_eq!((*props.props).MaximumBuffers, 128);
+            let name = props
+                ._storage
+                .as_ptr()
+                .cast::<u16>()
+                .add(size_of::<EVENT_TRACE_PROPERTIES>() / 2);
+            let units = session.encode_utf16().count();
+            assert_eq!(*name.add(units), 0);
+        }
+    }
+}

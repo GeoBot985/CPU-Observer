@@ -1,0 +1,73 @@
+{
+  "date": "2026-12-04",
+  "evidence_source": "Codex Windows workspace quality gates, current release artifact inspection, and Codex-executed elevated native ETW acceptance run",
+  "quality_gates": {
+    "cargo_fmt_check": "passed",
+    "cargo_clippy_windows_all_targets_all_features_warnings_denied": "passed",
+    "cargo_test_windows_workspace_debug": "passed, 23 tests",
+    "cargo_test_windows_workspace_release": "passed, 23 tests",
+    "cargo_build_windows_release_bins": "passed"
+  },
+  "release_artifacts": {
+    "build_id": "8068-1796382670951204900-0.1.0",
+    "build_timestamp_unix": 1796382670,
+    "cpuobserver_sha256": "03AEDC627D342278BE0687D99A5B649849A0358B27DFE600EEFC357217A188C2",
+    "etw_probe_sha256": "44BC1C1886DAFAD317669BC2FEF630CFF6CE2790048AC22065ACDC1BD7C5AE38",
+    "cpuobserver_workload_sha256": "EF7AA78E311D759A960BA0737D06F86780D69813C0BEC6897458FB18D595BFD9"
+  },
+  "cpu01_native_acceptance": {
+    "accepted": true,
+    "build_id_matches": true,
+    "samples": 951300,
+    "duration_seconds": 60.43802,
+    "samples_per_second": 15740.092081110532,
+    "logical_processors": 16,
+    "unique_logical_processors": 16,
+    "distinct_processes": 103,
+    "distinct_threads": 751,
+    "user_address_samples": 934548,
+    "kernel_address_samples": 16752,
+    "decoded_samples": 928310,
+    "controlled_workload_decoded_samples": 342437,
+    "explanation_coverage_percent": 99.952925208174,
+    "profile_privilege_enabled": true,
+    "elevated": true,
+    "etw_events_lost": 0,
+    "real_time_buffers_lost": 0,
+    "capture_queue_overflow": 0,
+    "headless_retention_drops": 0,
+    "session_shutdown_return": 0,
+    "peak_working_set_bytes": 54710272,
+    "process_cpu_percent_of_machine_capacity": 0.5105970782154702,
+    "acceptance_checks": {
+      "build_id_matches": true,
+      "samples_captured": true,
+      "elevated": true,
+      "system_profile_privilege_enabled": true,
+      "clean_etw_shutdown": true,
+      "zero_etw_and_queue_loss": true,
+      "user_and_kernel_samples": true,
+      "all_logical_processors": true,
+      "multiple_processes": true,
+      "decoded_controlled_workload": true,
+      "all_workload_workers_pinned": true
+    }
+  },
+  "manifest_inspection": {
+    "cpuobserver_requireAdministrator": true,
+    "etw_probe_requireAdministrator": true,
+    "method": "Windows SDK mt.exe extraction from release resources"
+  },
+  "native_execution": {
+    "elevated_production_capture_executed_by_codex": true,
+    "controlled_workload": "cpuobserver_workload.exe, all 16 logical processors pinned",
+    "owner_supplied_probe_evidence": "22,653 genuine records; user/kernel IPs; multiple processors; zero losses; clean stop"
+  },
+  "implementation_checks": {
+    "legacy_nt_kernel_logger_configuration_in_source": false,
+    "TraceSetInformation_interval_call_in_source": false,
+    "unique_etw_session_guid": "CoCreateGuid per capture",
+    "headless_capture_drain": "bounded callback queue continuously drained into capped 1,500,000-sample headless retention",
+    "headless_json_case_variants": "lowercase label keys to preserve strict JSON compatibility with Windows PowerShell 5.1"
+  }
+}

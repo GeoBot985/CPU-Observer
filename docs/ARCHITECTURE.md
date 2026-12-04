@@ -1,20 +1,26 @@
 # Architecture status
 
-The intended pipeline remains the specification's Windows ETW capture -> bounded queue -> process/module resolver -> code resolver -> iced-x86 decoder -> deterministic explanations -> bounded history -> Ratatui terminal.
+Current pipeline:
 
-## Implemented in the CPU-01 probe
+Windows ETW -> bounded sample channel -> process/thread attribution -> process/module map -> read-only code resolver -> iced-x86 decoder -> deterministic explanation -> bounded history -> Ratatui terminal.
 
-- Isolated Windows ETW module using `windows-sys`.
-- System-wide NT Kernel Logger session for real SampledProfile plus process/thread/image event flags.
-- Real-time `OpenTraceW` / `ProcessTrace` consumer on a separate Rust thread.
-- Sample count, address-space heuristic, per-CPU histogram, ETW loss counters, and local diagnostics.
-- Owned-session cleanup path and explicit existing-session conflict reporting.
+## Shared capture
 
-## CPU-01 work remaining
+The production executable and diagnostic probe use the same Windows ETW capture module. It reads the current process token, enables SeSystemProfilePrivilege when needed, verifies the resulting privilege state from a fresh TokenPrivileges query, creates a unique session GUID through CoCreateGuid and a per-capture logger name, starts the custom real-time system logger session, consumes SampledProfile events, reports ETW loss counters, and stops only the session it created. The interval remains at the Windows default.
 
-- Read-only process/thread/image rundown and lifecycle event decoding.
-- Correct sampled TID -> PID/name attribution and process churn handling.
-- Controlled workload demonstrating samples from multiple processes and every logical CPU.
-- Elevated run proving sample payload layout, user/kernel observations, session cleanup, and event-loss reporting.
+The ETW callback extracts the sampled instruction pointer, payload thread ID, ETW timestamp, and logical processor. A Toolhelp thread snapshot refreshes TID-to-PID attribution twice per second; a live thread query is used as a fallback. Unknown PIDs remain zero and are counted. Observations use try_send into a bounded channel, counting channel-full drops.
 
-The architecture deliberately stops at CPU-01 until native feasibility is demonstrated.
+## Resolution, decode, and presentation
+
+For nonzero PIDs, code resolution reads up to 15 bytes at the sampled address with read-only OpenProcess/ReadProcessMemory access. Unavailable bytes remain unresolved. Toolhelp module snapshots provide process module names and loaded address ranges for display, refreshed every five seconds. If live reads fail within a known module, the resolver maps the RVA to a PE section only after matching the disk image's machine, timestamp, and image size to the process's mapped headers. Byte provenance distinguishes live memory from a matching image. PE metadata supplies x86/x64 decoder mode; `IsWow64Process` provides a process-level fallback. PSAPI supplies loaded kernel-driver names and bases for module attribution; kernel instruction bytes remain unresolved because the live kernel image cannot currently be identity-verified. The TUI caches code by PID/address and process names by PID, retains a configurable bounded history, and consumes the stream separately from ETW collection.
+
+The decoder constructs explanations from decoded mnemonic and operand data for common instruction families. Unsupported semantics use a deterministic fallback that still displays the decoded assembly.
+
+Headless statistics aggregate decoded samples by process and module, report explanation coverage, and measure the observer process's CPU time, working set, peak working set, and private bytes over capture plus decoding. These are per-run measurements; they do not replace comparison runs for estimating system-wide monitoring overhead.
+
+## Known architectural gaps
+
+- ETW process/thread/image lifecycle events are not decoded. Snapshot refresh bounds but does not eliminate TID/PID reuse ambiguity.
+- PE matching checks machine, timestamp, and image size, but module identity and lifecycle are not tied to ETW rundown.
+- Kernel module name/range attribution is implemented through PSAPI; kernel image byte reconstruction remains unsupported. WOW64 mode selection is implemented but needs native validation against a 32-bit process.
+- The TUI's native end-to-end behavior and resource impact have not been measured.

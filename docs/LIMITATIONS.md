@@ -1,11 +1,14 @@
-# Limitations
+# Current limitations
 
-This is not yet a production instruction observer. CPU-01 implementation is partial and not validated against real sample events on the target Windows host.
+- CPU-01 passed on the current Codex-built binary: 951,300 native ETW samples, elevated token with profiling privilege enabled, 16/16 logical processors, 103 attributed processes, 751 threads, a controlled pinned workload, zero ETW/buffer/callback/headless drops, and clean session shutdown. See evidence/cpu01-acceptance.json. The earlier owner output with `elevated=false` and unknown PIDs predates this build and is retained as historical evidence.
+- Thread-to-process attribution uses periodic system thread snapshots plus live thread queries, not ETW lifecycle rundown. TID reuse between refreshes can produce temporary ambiguity.
+- Process names and module ranges are refreshed periodically and are not tied to a verified process creation identity. PID reuse and module unload/reload can affect cached labels.
+- User module mapping uses Toolhelp snapshots for names and loaded address ranges. If a live read fails, image bytes are used only after the executable's machine, timestamp, and image size match the process's mapped PE header. Native fallback behavior has not yet been measured.
+- Kernel module names/ranges use PSAPI driver enumeration and on-disk image SizeOfImage. On Windows 11 24H2, [`EnumDeviceDrivers`](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-enumdevicedrivers) returns null image bases unless `SeDebugPrivilege` is enabled; the resolver reports no kernel ranges in that case. Kernel code reconstruction remains unresolved because matching the loaded kernel image's identity and bytes has not been established. WOW64 decoder mode is selected from PE metadata when available, with a process-level fallback, but requires native validation against a 32-bit process.
+- User/kernel classification is an instruction-address high-bit heuristic, not an execution-mode event field.
+- Explanations cover common operations; less common instructions use fallback descriptions. The 200-case suite and 95% live explanation coverage target are not complete.
+- The TUI has automated layout recomputation checks at narrow and wide sizes, but has not received interactive Windows terminal validation, real terminal resize checks, or a long-running resource profile.
+- Headless mode reports process CPU share and memory counters. The passing 60-second capture-plus-decode run measured 0.51% of total machine CPU capacity, 52.2 MiB peak working set, and 41.2 MiB private bytes at end. This was a controlled active-workload run, not a matched monitored-versus-unmonitored comparison; system-wide overhead remains unmeasured.
+- A 60-minute stability run, session-conflict run, and process lifecycle stress tests remain pending.
 
-The current execution token is not elevated. On 2026-12-04, a five-second real ETW attempt failed in `StartTraceW` with Windows error 5 (access denied), before creating a session or receiving samples. See `evidence/cpu01-last-run.json`.
-
-The capture callback's kernel/user split is an address-range heuristic. Process and thread lifecycle maps are not implemented, so header PID must not be interpreted as verified sampled-process attribution. Per-CPU coverage has not yet been tested under controlled distributed load. No sampled instructions are saved to disk; only aggregate diagnostic evidence is saved by explicit `--stats-json`.
-
-## ETW profile privilege
-
-The NT Kernel Logger sampling attempt requires the Windows `SeSystemProfilePrivilege` (“Profile system performance”) privilege. On 2026-12-04, a retry returned Windows error 1314 (`ERROR_PRIVILEGE_NOT_HELD`). The probe reported `elevated: false`; therefore the command was not actually running with an elevated token despite the user's description of the shell. No ETW session started. If a genuinely elevated retry still returns 1314, the account or applied local/domain security policy may not grant this user right. No policy/security settings were changed by CPU Observer.
+No synthetic samples, security-policy modifications, kernel drivers, process suspension, process-memory writes, or network reporting are introduced.
