@@ -24,6 +24,7 @@ use windows_sys::{
 
 const SESSION: &str = "NT Kernel Logger";
 const ERROR_ACCESS_DENIED: u32 = 5;
+const ERROR_PRIVILEGE_NOT_HELD: u32 = 1314;
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 const ERROR_ALREADY_EXISTS: u32 = 183;
 
@@ -407,6 +408,9 @@ fn explain_etw_error(api: &str, code: u32) -> String {
     let detail = match code {
         ERROR_ACCESS_DENIED => {
             "access denied; rerun from an elevated terminal (administrator membership alone is not elevation)"
+        }
+        ERROR_PRIVILEGE_NOT_HELD => {
+            "the token lacks SeSystemProfilePrivilege (Profile system performance); an elevated token alone may not be sufficient if local/domain policy removes this user right"
         }
         ERROR_ALREADY_EXISTS => {
             "the system kernel logger is already owned by another trace session; CPU Observer left it untouched"

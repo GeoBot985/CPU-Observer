@@ -39,3 +39,9 @@ Blocked by earlier milestones.
 Initial specification commit: `380a56c docs: establish CPU Observer specification`.
 
 The implementation and this evidence are currently uncommitted. Record the revision again when the CPU-01 changes are committed.
+
+## Elevated ETW retry (2026-12-04)
+
+The release executable was run from a PowerShell window described as elevated, but `--diagnostics` reported `elevated: false`. The subsequent real `StartTraceW` attempt failed with Windows error 1314 (`ERROR_PRIVILEGE_NOT_HELD`). Microsoft documents `SeSystemProfilePrivilege` / “Profile system performance” as required for profiling; a restricted process may require that user right in addition to elevation. No session was started and the attempt should not be described as successful native sampling.
+
+See `evidence/cpu01-last-run.json` for the structured output. The earlier output captured while `StartTraceW` returned access denied is in `evidence/cpu01-attempt-console.txt`.
