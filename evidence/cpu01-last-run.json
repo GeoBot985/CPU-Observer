@@ -4,7 +4,7 @@
     "elevated": false,
     "elevation_required": true,
     "logical_processors": 16,
-    "native_sampling_status": "not_attempted",
+    "native_sampling_status": "blocked_access_denied",
     "note": "--diagnostics inspects local capabilities only and does not start or alter an ETW session.",
     "os": "Windows 11 x64",
     "session": "NT Kernel Logger"
