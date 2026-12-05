@@ -26,6 +26,7 @@ const ERROR_ACCESS_DENIED: u32 = 5;
 const ERROR_PRIVILEGE_NOT_HELD: u32 = 1314;
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 const ERROR_ALREADY_EXISTS: u32 = 183;
+const IMAGE_MAPPING_CAPACITY: usize = 100_000;
 
 static RUNNING: AtomicBool = AtomicBool::new(true);
 static SAMPLES: AtomicU64 = AtomicU64::new(0);
@@ -49,6 +50,9 @@ static SAMPLE_SENDER: std::sync::OnceLock<std::sync::Mutex<Option<SyncSender<Sam
     std::sync::OnceLock::new();
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 static QUEUE_DROPS: AtomicU64 = AtomicU64::new(0);
+static IMAGE_MAPPING_DROPS: AtomicU64 = AtomicU64::new(0);
+static IMAGE_MAPPINGS: std::sync::OnceLock<std::sync::Mutex<Vec<LoadedImageMapping>>> =
+    std::sync::OnceLock::new();
 
 #[derive(Clone, Debug)]
 pub struct Sample {
@@ -57,6 +61,19 @@ pub struct Sample {
     pub thread_id: u32,
     pub process_id: u32,
     pub logical_processor: u16,
+}
+
+#[derive(Clone, Debug)]
+pub struct LoadedImageMapping {
+    pub process_id: u32,
+    pub base: u64,
+    pub size: u32,
+    pub name: String,
+    pub image_path: String,
+    pub timestamp: u32,
+    pub checksum: u32,
+    pub loaded_at_raw: i64,
+    pub unloaded_at_raw: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -84,6 +101,7 @@ pub struct CaptureStats {
     pub real_time_buffers_lost: u32,
     pub session_shutdown_return: u32,
     pub capture_queue_overflow: u64,
+    pub image_mapping_events_dropped: u64,
     pub notes: Vec<&'static str>,
     pub events_by_processor: Vec<u64>,
 }
@@ -240,12 +258,25 @@ pub fn queue_overflow_count() -> u64 {
     QUEUE_DROPS.load(Ordering::Relaxed)
 }
 
+pub fn loaded_images_snapshot() -> Vec<LoadedImageMapping> {
+    IMAGE_MAPPINGS
+        .get_or_init(Default::default)
+        .lock()
+        .map(|images| images.clone())
+        .unwrap_or_default()
+}
+
 unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
     if event.is_null() || !RUNNING.load(Ordering::Relaxed) {
         return;
     }
     let event = unsafe { &*event };
     let header = &event.EventHeader;
+    if guid_equal(&header.ProviderId, &image_load_guid()) {
+        handle_image_event(event);
+        NON_PROFILE_EVENTS.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
     // PerfInfo/SampledProfile: provider opcode 46, payload { IP: u64, TID: u32, Count: u32 }.
     if !guid_equal(&header.ProviderId, &perf_info_guid()) || header.EventDescriptor.Opcode != 46 {
         NON_PROFILE_EVENTS.fetch_add(1, Ordering::Relaxed);
@@ -311,6 +342,141 @@ unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
         QUEUE_DROPS.fetch_add(1, Ordering::Relaxed);
     }
     SAMPLES.fetch_add(1, Ordering::Relaxed);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ParsedImageEvent {
+    base: u64,
+    size: u32,
+    process_id: u32,
+    checksum: u32,
+    timestamp: u32,
+    path: String,
+}
+
+fn parse_image_event(payload: &[u8], pointer_size: usize) -> Option<ParsedImageEvent> {
+    if pointer_size != 4 && pointer_size != 8 {
+        return None;
+    }
+    let mut offset = 0usize;
+    let base = read_pointer(payload, &mut offset, pointer_size)?;
+    let size = u32::try_from(read_pointer(payload, &mut offset, pointer_size)?).ok()?;
+    let process_id = read_u32(payload, &mut offset)?;
+    let checksum = read_u32(payload, &mut offset)?;
+    let timestamp = read_u32(payload, &mut offset)?;
+    let _reserved0 = read_u32(payload, &mut offset)?;
+    let _default_base = read_pointer(payload, &mut offset, pointer_size)?;
+    for _ in 0..4 {
+        let _reserved = read_u32(payload, &mut offset)?;
+    }
+    let string_bytes = payload.get(offset..)?;
+    let (utf16_bytes, _) = string_bytes.as_chunks::<2>();
+    let utf16 = utf16_bytes
+        .iter()
+        .map(|unit| u16::from_le_bytes(*unit))
+        .take_while(|unit| *unit != 0)
+        .collect::<Vec<_>>();
+    if base == 0 || size == 0 || utf16.is_empty() {
+        return None;
+    }
+    let path = String::from_utf16_lossy(&utf16);
+    let name = std::path::Path::new(&path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.clone());
+    Some(ParsedImageEvent {
+        base,
+        size,
+        process_id,
+        checksum,
+        timestamp,
+        path: format!("{name}\0{path}"),
+    })
+}
+
+fn read_pointer(payload: &[u8], offset: &mut usize, pointer_size: usize) -> Option<u64> {
+    let end = offset.checked_add(pointer_size)?;
+    let bytes = payload.get(*offset..end)?;
+    *offset = end;
+    Some(if pointer_size == 4 {
+        u32::from_le_bytes(bytes.try_into().ok()?) as u64
+    } else {
+        u64::from_le_bytes(bytes.try_into().ok()?)
+    })
+}
+
+fn read_u32(payload: &[u8], offset: &mut usize) -> Option<u32> {
+    let end = offset.checked_add(4)?;
+    let value = u32::from_le_bytes(payload.get(*offset..end)?.try_into().ok()?);
+    *offset = end;
+    Some(value)
+}
+
+fn handle_image_event(event: &EVENT_RECORD) {
+    let flags = u32::from(event.EventHeader.Flags);
+    let pointer_size = if flags
+        & windows_sys::Win32::System::Diagnostics::Etw::EVENT_HEADER_FLAG_32_BIT_HEADER
+        != 0
+    {
+        4
+    } else if flags & windows_sys::Win32::System::Diagnostics::Etw::EVENT_HEADER_FLAG_64_BIT_HEADER
+        != 0
+    {
+        8
+    } else {
+        size_of::<usize>()
+    };
+    if event.UserData.is_null() {
+        return;
+    }
+    let payload = unsafe {
+        std::slice::from_raw_parts(event.UserData.cast::<u8>(), event.UserDataLength as usize)
+    };
+    let Some(parsed) = parse_image_event(payload, pointer_size) else {
+        return;
+    };
+    let images = IMAGE_MAPPINGS.get_or_init(Default::default);
+    let Ok(mut images) = images.lock() else {
+        return;
+    };
+    match event.EventHeader.EventDescriptor.Opcode {
+        2 | 4 => {
+            if let Some(image) = images.iter_mut().rev().find(|image| {
+                image.process_id == parsed.process_id
+                    && image.base == parsed.base
+                    && image.unloaded_at_raw.is_none()
+            }) {
+                image.unloaded_at_raw = Some(event.EventHeader.TimeStamp);
+            }
+        }
+        3 | 10 => {
+            if images.len() >= IMAGE_MAPPING_CAPACITY {
+                IMAGE_MAPPING_DROPS.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            let (name, image_path) = parsed
+                .path
+                .split_once('\0')
+                .map(|(name, path)| (name.to_string(), path.to_string()))
+                .unwrap_or_else(|| (parsed.path.clone(), parsed.path));
+            images.push(LoadedImageMapping {
+                process_id: parsed.process_id,
+                base: parsed.base,
+                size: parsed.size,
+                name,
+                image_path,
+                timestamp: parsed.timestamp,
+                checksum: parsed.checksum,
+                loaded_at_raw: event.EventHeader.TimeStamp,
+                unloaded_at_raw: None,
+            });
+        }
+        _ => {}
+    }
+}
+
+fn image_load_guid() -> GUID {
+    GUID::from_u128(0x2cb15d1d_5fc1_11d2_abe1_00a0c911f518)
 }
 
 fn make_logfile(name: &[u16]) -> EVENT_TRACE_LOGFILEW {
@@ -467,6 +633,7 @@ fn collect_stats(
         real_time_buffers_lost: realtime_lost,
         session_shutdown_return: stop_return,
         capture_queue_overflow: QUEUE_DROPS.load(Ordering::Relaxed),
+        image_mapping_events_dropped: IMAGE_MAPPING_DROPS.load(Ordering::Relaxed),
         notes: vec![
             "Production capture is real ETW sampled-profile data; samples are not a complete instruction trace.",
             "PID attribution uses periodic system thread snapshots plus live thread queries; unknown PIDs are reported as 0 and lifecycle rundown is not decoded.",
@@ -510,6 +677,12 @@ fn reset_stats() {
         .lock()
         .unwrap()
         .clear();
+    IMAGE_MAPPINGS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .clear();
+    IMAGE_MAPPING_DROPS.store(0, Ordering::Relaxed);
 }
 
 fn sample_process_id(tid: u32) -> Option<u32> {
@@ -861,5 +1034,54 @@ mod native_layout_tests {
             let units = session.encode_utf16().count();
             assert_eq!(*name.add(units), 0);
         }
+    }
+
+    fn append_pointer(payload: &mut Vec<u8>, pointer_size: usize, value: u64) {
+        if pointer_size == 4 {
+            payload.extend_from_slice(&(value as u32).to_le_bytes());
+        } else {
+            payload.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+
+    fn image_event_payload(pointer_size: usize) -> Vec<u8> {
+        let mut payload = Vec::new();
+        append_pointer(&mut payload, pointer_size, 0x1800_0000);
+        append_pointer(&mut payload, pointer_size, 0x3000);
+        payload.extend_from_slice(&4242u32.to_le_bytes());
+        payload.extend_from_slice(&0x8765_4321u32.to_le_bytes());
+        payload.extend_from_slice(&0x1234_5678u32.to_le_bytes());
+        payload.extend_from_slice(&0u32.to_le_bytes());
+        append_pointer(&mut payload, pointer_size, 0x1400_0000);
+        for _ in 0..4 {
+            payload.extend_from_slice(&0u32.to_le_bytes());
+        }
+        payload.extend(
+            "C:\\app\\controlled.exe"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        payload.extend_from_slice(&0u16.to_le_bytes());
+        payload
+    }
+
+    #[test]
+    fn image_load_event_parser_respects_32_and_64_bit_pointer_widths() {
+        for pointer_size in [4, 8] {
+            let parsed =
+                parse_image_event(&image_event_payload(pointer_size), pointer_size).unwrap();
+            assert_eq!(parsed.base, 0x1800_0000);
+            assert_eq!(parsed.size, 0x3000);
+            assert_eq!(parsed.process_id, 4242);
+            assert_eq!(parsed.checksum, 0x8765_4321);
+            assert_eq!(parsed.timestamp, 0x1234_5678);
+            assert_eq!(parsed.path, "controlled.exe\0C:\\app\\controlled.exe");
+        }
+    }
+
+    #[test]
+    fn image_load_event_parser_rejects_invalid_pointer_width_and_truncated_payload() {
+        assert!(parse_image_event(&[], 2).is_none());
+        assert!(parse_image_event(&[0; 24], 8).is_none());
     }
 }

@@ -1,35 +1,34 @@
 {
-  "date": "2026-12-04",
-  "evidence_source": "Codex Windows workspace quality gates, current release artifact inspection, and Codex-executed elevated native ETW acceptance run",
+  "date": "2026-12-05",
+  "evidence_source": "Codex Windows workspace quality gates and Codex-executed elevated native Windows ETW run; owner-supplied probe output recorded separately",
   "quality_gates": {
     "cargo_fmt_check": "passed",
     "cargo_clippy_windows_all_targets_all_features_warnings_denied": "passed",
-    "cargo_test_windows_workspace_debug": "passed, 23 tests",
-    "cargo_test_windows_workspace_release": "passed, 23 tests",
+    "cargo_test_windows_workspace_debug": "passed, 27 tests",
+    "cargo_test_windows_workspace_release": "passed, 27 tests",
     "cargo_build_windows_release_bins": "passed"
   },
   "release_artifacts": {
-    "build_id": "8068-1796382670951204900-0.1.0",
-    "build_timestamp_unix": 1796382670,
-    "cpuobserver_sha256": "03AEDC627D342278BE0687D99A5B649849A0358B27DFE600EEFC357217A188C2",
-    "etw_probe_sha256": "44BC1C1886DAFAD317669BC2FEF630CFF6CE2790048AC22065ACDC1BD7C5AE38",
-    "cpuobserver_workload_sha256": "EF7AA78E311D759A960BA0737D06F86780D69813C0BEC6897458FB18D595BFD9"
+    "build_id": "15860-1796462590837170000-0.1.0",
+    "cpuobserver_sha256": "70DCB58EF7C0416AFC9AE48A4C6F11831F9FAE3160874831C8E8098A9DD1DECF",
+    "etw_probe_sha256": "7A7248E62601233E521BA53436BA23814561A8A3D3367A9225FB20B25194C117",
+    "cpuobserver_workload_sha256": "00DCA08AEE4C8F90E4F42DC4D90A03D6CD054B10A1E943829A8FA8631B1C9691"
   },
   "cpu01_native_acceptance": {
     "accepted": true,
     "build_id_matches": true,
-    "samples": 951300,
-    "duration_seconds": 60.43802,
-    "samples_per_second": 15740.092081110532,
+    "samples": 951168,
+    "duration_seconds": 61.2346569,
+    "samples_per_second": 15533.16452076014,
     "logical_processors": 16,
     "unique_logical_processors": 16,
-    "distinct_processes": 103,
-    "distinct_threads": 751,
-    "user_address_samples": 934548,
-    "kernel_address_samples": 16752,
-    "decoded_samples": 928310,
-    "controlled_workload_decoded_samples": 342437,
-    "explanation_coverage_percent": 99.952925208174,
+    "distinct_processes": 112,
+    "distinct_threads": 636,
+    "user_address_samples": 933299,
+    "kernel_address_samples": 17869,
+    "decoded_samples": 103300,
+    "controlled_workload_decoded_samples": 2613,
+    "explanation_coverage_percent": 98.3000968054211,
     "profile_privilege_enabled": true,
     "elevated": true,
     "etw_events_lost": 0,
@@ -37,8 +36,9 @@
     "capture_queue_overflow": 0,
     "headless_retention_drops": 0,
     "session_shutdown_return": 0,
-    "peak_working_set_bytes": 54710272,
-    "process_cpu_percent_of_machine_capacity": 0.5105970782154702,
+    "peak_working_set_bytes": 65142784,
+    "private_bytes_at_end": 56135680,
+    "process_cpu_percent_of_machine_capacity": 0.591212335095047,
     "acceptance_checks": {
       "build_id_matches": true,
       "samples_captured": true,
@@ -46,17 +46,59 @@
       "system_profile_privilege_enabled": true,
       "clean_etw_shutdown": true,
       "zero_etw_and_queue_loss": true,
-      "user_and_kernel_samples": true,
       "all_logical_processors": true,
       "multiple_processes": true,
+      "user_and_kernel_samples": true,
       "decoded_controlled_workload": true,
-      "all_workload_workers_pinned": true
+      "all_workload_workers_pinned": true,
+      "image_load_rundown_captured": true,
+      "user_mode_image_fallback": true,
+      "kernel_image_reconstruction": true,
+      "short_lived_process_image_fallback": true
     }
+  },
+  "cpu02_native_resolution": {
+    "accepted": true,
+    "user_samples": 933299,
+    "user_decoded": 85480,
+    "user_resolution_coverage_percent": 9.158908345556997,
+    "user_live_memory_samples": 78288,
+    "user_image_based_samples": 7192,
+    "user_processes_with_live_decodes": 23,
+    "kernel_samples": 17869,
+    "kernel_decoded": 17820,
+    "kernel_resolution_coverage_percent": 99.72578208069842,
+    "kernel_image_reconstruction_samples": 17820,
+    "captured_image_mappings": 10694,
+    "captured_kernel_image_mappings": 229,
+    "image_mapping_events_dropped": 0,
+    "short_lived_pids": [
+      3976,
+      19116,
+      14508,
+      15684,
+      18248
+    ],
+    "short_lived_image_fallback_pids": [
+      3976,
+      19116,
+      14508,
+      15684,
+      18248
+    ]
+  },
+  "cpu03_native_explanation": {
+    "accepted": true,
+    "decoded_instructions": 103300,
+    "explained_instructions": 101544,
+    "coverage_percent": 98.3000968054211,
+    "basis": "successfully decoded instructions, per specification"
   },
   "manifest_inspection": {
     "cpuobserver_requireAdministrator": true,
     "etw_probe_requireAdministrator": true,
-    "method": "Windows SDK mt.exe extraction from release resources"
+    "method": "Windows SDK mt.exe extraction from release resources",
+    "current_release_build_id_matches": true
   },
   "native_execution": {
     "elevated_production_capture_executed_by_codex": true,
@@ -67,7 +109,9 @@
     "legacy_nt_kernel_logger_configuration_in_source": false,
     "TraceSetInformation_interval_call_in_source": false,
     "unique_etw_session_guid": "CoCreateGuid per capture",
-    "headless_capture_drain": "bounded callback queue continuously drained into capped 1,500,000-sample headless retention",
-    "headless_json_case_variants": "lowercase label keys to preserve strict JSON compatibility with Windows PowerShell 5.1"
-  }
+    "bounded_capture_and_headless_retention": "verified",
+    "headless_json_case_variants": "normalized lower-case labels for PowerShell 5.1 compatibility"
+  },
+  "cpu04_native_interaction": "not validated: computer-use skill prohibits automating Windows terminal applications",
+  "cpu05": "pending 60-minute stability run, matched system overhead, lifecycle stress, session-conflict and packaging checks"
 }

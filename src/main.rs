@@ -8,6 +8,28 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Default)]
+struct ModeResolutionCounters {
+    samples: u64,
+    decoded: u64,
+    live_memory: u64,
+    image_based: u64,
+    unresolved: u64,
+}
+
+impl ModeResolutionCounters {
+    fn as_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "samples": self.samples,
+            "decoded_samples": self.decoded,
+            "live_memory_samples": self.live_memory,
+            "image_based_samples": self.image_based,
+            "unresolved_samples": self.unresolved,
+            "resolution_coverage_percent": if self.samples == 0 { 0.0 } else { self.decoded as f64 * 100.0 / self.samples as f64 }
+        })
+    }
+}
+
 fn main() {
     if let Err(error) = run() {
         eprintln!("cpuobserver: {error}");
@@ -122,24 +144,63 @@ fn headless_capture(duration: Duration) -> Result<serde_json::Value, String> {
         .map_err(|_| "headless sample drain thread panicked".to_string())?;
     let stats = capture_result?;
     let processing_started = Instant::now();
+    let captured_images = capture::loaded_images_snapshot();
+    let captured_image_mappings = captured_images.len();
+    let captured_kernel_image_mappings = captured_images
+        .iter()
+        .filter(|image| image.process_id == 0)
+        .count();
+    let mut captured_images_by_pid = BTreeMap::<u32, u64>::new();
+    let mut captured_modules = HashMap::<u32, Vec<resolver::ModuleRange>>::new();
+    for image in captured_images {
+        *captured_images_by_pid.entry(image.process_id).or_default() += 1;
+        captured_modules
+            .entry(image.process_id)
+            .or_default()
+            .push(resolver::ModuleRange {
+                base: image.base,
+                size: image.size,
+                name: image.name,
+                image_path: resolver::normalize_kernel_image_path(&image.image_path),
+                timestamp: Some(image.timestamp),
+                checksum: Some(image.checksum),
+                loaded_at_raw: Some(image.loaded_at_raw),
+                unloaded_at_raw: image.unloaded_at_raw,
+            });
+    }
     let mut modules = HashMap::<u32, Vec<resolver::ModuleRange>>::new();
     let mut kernel_modules = None::<Vec<resolver::ModuleRange>>;
     let mut process_names = HashMap::<u32, String>::new();
     let mut samples_by_process = BTreeMap::<String, u64>::new();
+    let mut samples_by_pid = BTreeMap::<u32, u64>::new();
     let mut samples_by_module = BTreeMap::<String, u64>::new();
     let mut decoded_samples_by_process = BTreeMap::<String, u64>::new();
+    let mut decoded_samples_by_pid = BTreeMap::<u32, u64>::new();
     let mut decoded_samples_by_module = BTreeMap::<String, u64>::new();
-    let mut decoded_cache =
-        HashMap::<(u32, u64), Option<(cpuobserver::decode::Decoded, &'static str)>>::new();
+    let mut image_based_samples_by_process = BTreeMap::<String, u64>::new();
+    let mut image_based_samples_by_pid = BTreeMap::<u32, u64>::new();
+    let mut image_based_samples_by_module = BTreeMap::<String, u64>::new();
+    let mut decoded_cache = HashMap::<
+        (u32, u64, Option<u32>, Option<u32>),
+        Option<(cpuobserver::decode::Decoded, &'static str)>,
+    >::new();
     let mut decoded_samples = 0u64;
     let mut unresolved_samples = 0u64;
     let mut explanation_covered_samples = 0u64;
     let mut module_attributed_samples = 0u64;
     let mut live_memory_samples = 0u64;
     let mut image_based_samples = 0u64;
+    let mut user_resolution = ModeResolutionCounters::default();
+    let mut kernel_resolution = ModeResolutionCounters::default();
     for sample in &samples {
         let is_kernel = sample.instruction_pointer & (1u64 << 63) != 0;
-        let module_list = if is_kernel {
+        let mode_resolution = if is_kernel {
+            &mut kernel_resolution
+        } else {
+            &mut user_resolution
+        };
+        mode_resolution.samples += 1;
+        let current_modules = if is_kernel {
             kernel_modules
                 .get_or_insert_with(resolver::kernel_modules)
                 .as_slice()
@@ -149,7 +210,36 @@ fn headless_capture(duration: Duration) -> Result<serde_json::Value, String> {
                 .or_insert_with(|| resolver::process_modules(sample.process_id))
                 .as_slice()
         };
+        let module_pid = if is_kernel { 0 } else { sample.process_id };
+        let captured_module = captured_modules.get(&module_pid).and_then(|images| {
+            images.iter().rev().find(|module| {
+                let in_lifetime = sample.timestamp_raw == 0
+                    || (module
+                        .loaded_at_raw
+                        .is_none_or(|load| sample.timestamp_raw >= load)
+                        && module
+                            .unloaded_at_raw
+                            .is_none_or(|unload| sample.timestamp_raw < unload));
+                in_lifetime
+                    && module.size > 0
+                    && sample.instruction_pointer >= module.base
+                    && sample.instruction_pointer < module.base.saturating_add(module.size as u64)
+            })
+        });
+        let module_in_current_map = || {
+            current_modules.iter().find(|module| {
+                module.size > 0
+                    && sample.instruction_pointer >= module.base
+                    && sample.instruction_pointer < module.base.saturating_add(module.size as u64)
+            })
+        };
+        let selected_module = captured_module.or_else(module_in_current_map).cloned();
+        let module_list = selected_module
+            .as_ref()
+            .map(std::slice::from_ref)
+            .unwrap_or(current_modules);
         let process_name = if sample.process_id != 0 {
+            *samples_by_pid.entry(sample.process_id).or_default() += 1;
             let process_name = process_names
                 .entry(sample.process_id)
                 .or_insert_with(|| resolver::process_name(sample.process_id));
@@ -158,19 +248,17 @@ fn headless_capture(duration: Duration) -> Result<serde_json::Value, String> {
         } else {
             None
         };
-        let module_name = module_list
-            .iter()
-            .find(|module| {
-                module.size > 0
-                    && sample.instruction_pointer >= module.base
-                    && sample.instruction_pointer < module.base.saturating_add(module.size as u64)
-            })
-            .map(|module| module.name.clone());
+        let module_name = selected_module.as_ref().map(|module| module.name.clone());
         if let Some(module_name) = &module_name {
             module_attributed_samples += 1;
             cpuobserver::increment_label_count(&mut samples_by_module, module_name);
         }
-        let key = (sample.process_id, sample.instruction_pointer);
+        let key = (
+            sample.process_id,
+            sample.instruction_pointer,
+            selected_module.as_ref().and_then(|module| module.timestamp),
+            selected_module.as_ref().and_then(|module| module.checksum),
+        );
         if !decoded_cache.contains_key(&key) {
             if decoded_cache.len() >= RESOLUTION_CACHE_CAPACITY {
                 decoded_cache.clear();
@@ -188,6 +276,29 @@ fn headless_capture(duration: Duration) -> Result<serde_json::Value, String> {
         }
         if let Some(Some((decoded, source))) = decoded_cache.get(&key) {
             decoded_samples += 1;
+            if sample.process_id != 0 {
+                *decoded_samples_by_pid.entry(sample.process_id).or_default() += 1;
+            }
+            mode_resolution.decoded += 1;
+            if *source == "Matching PE image on disk" {
+                if sample.process_id != 0 {
+                    *image_based_samples_by_pid
+                        .entry(sample.process_id)
+                        .or_default() += 1;
+                }
+                if let Some(process_name) = process_name.as_deref() {
+                    cpuobserver::increment_label_count(
+                        &mut image_based_samples_by_process,
+                        process_name,
+                    );
+                }
+                if let Some(module_name) = module_name.as_deref() {
+                    cpuobserver::increment_label_count(
+                        &mut image_based_samples_by_module,
+                        module_name,
+                    );
+                }
+            }
             if let Some(process_name) = process_name {
                 cpuobserver::increment_label_count(&mut decoded_samples_by_process, &process_name);
             }
@@ -195,8 +306,14 @@ fn headless_capture(duration: Duration) -> Result<serde_json::Value, String> {
                 cpuobserver::increment_label_count(&mut decoded_samples_by_module, &module_name);
             }
             match *source {
-                "Live process memory" => live_memory_samples += 1,
-                "Matching PE image on disk" => image_based_samples += 1,
+                "Live process memory" => {
+                    live_memory_samples += 1;
+                    mode_resolution.live_memory += 1;
+                }
+                "Matching PE image on disk" => {
+                    image_based_samples += 1;
+                    mode_resolution.image_based += 1;
+                }
                 _ => {}
             }
             if decoded.explanation_covered {
@@ -204,12 +321,38 @@ fn headless_capture(duration: Duration) -> Result<serde_json::Value, String> {
             }
         } else {
             unresolved_samples += 1;
+            mode_resolution.unresolved += 1;
         }
     }
     let resolution_cache_resolved_entries =
         decoded_cache.values().filter(|item| item.is_some()).count() as u64;
     let resolution_cache_unresolved_entries =
         decoded_cache.values().filter(|item| item.is_none()).count() as u64;
+    let captured_identity_examples_by_pid = captured_modules
+        .iter()
+        .filter(|(pid, _)| samples_by_pid.get(pid).copied().unwrap_or(0) >= 1_000)
+        .map(|(pid, images)| {
+            (
+                *pid,
+                images
+                    .iter()
+                    .filter(|image| image.name.eq_ignore_ascii_case("cpuobserver_workload.exe"))
+                    .map(|image| {
+                        serde_json::json!({
+                            "name": image.name,
+                            "image_path": image.image_path,
+                            "base": format!("0x{:016X}", image.base),
+                            "size": image.size,
+                            "timestamp": image.timestamp,
+                            "checksum": image.checksum,
+                            "loaded_at_raw": image.loaded_at_raw,
+                            "unloaded_at_raw": image.unloaded_at_raw
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
     let explanation_coverage_percent = if decoded_samples == 0 {
         0.0
     } else {
@@ -238,7 +381,7 @@ fn headless_capture(duration: Duration) -> Result<serde_json::Value, String> {
         }
         _ => serde_json::json!({"status":"unavailable"}),
     };
-    let mut report = serde_json::to_value(stats).map_err(|error| error.to_string())?;
+    let mut report = serde_json::to_value(&stats).map_err(|error| error.to_string())?;
     report["pipeline"] = serde_json::json!({
         "samples_queued": samples.len(),
         "bounded_queue_capacity": QUEUE_CAPACITY,
@@ -248,16 +391,31 @@ fn headless_capture(duration: Duration) -> Result<serde_json::Value, String> {
         "decoded_samples": decoded_samples,
         "live_memory_samples": live_memory_samples,
         "image_based_samples": image_based_samples,
+        "resolution_by_execution_mode": {
+            "classification": "instruction-address high-bit heuristic",
+            "user": user_resolution.as_json(),
+            "kernel": kernel_resolution.as_json()
+        },
         "unresolved_samples": unresolved_samples,
         "resolution_cache_resolved_entries": resolution_cache_resolved_entries,
         "resolution_cache_unresolved_entries": resolution_cache_unresolved_entries,
         "module_attributed_samples": module_attributed_samples,
         "samples_by_process": samples_by_process,
+        "samples_by_pid": samples_by_pid,
         "samples_by_module": samples_by_module,
         "decoded_samples_by_process": decoded_samples_by_process,
+        "decoded_samples_by_pid": decoded_samples_by_pid,
         "decoded_samples_by_module": decoded_samples_by_module,
-        "kernel_image_reconstruction_samples": 0,
+        "image_based_samples_by_process": image_based_samples_by_process,
+        "image_based_samples_by_pid": image_based_samples_by_pid,
+        "image_based_samples_by_module": image_based_samples_by_module,
+        "kernel_image_reconstruction_samples": kernel_resolution.image_based,
         "kernel_modules_discovered": kernel_modules.as_ref().map_or(0, Vec::len),
+        "captured_image_mappings": captured_image_mappings,
+        "captured_images_by_pid": captured_images_by_pid,
+        "captured_image_identity_examples_by_pid": captured_identity_examples_by_pid,
+        "captured_kernel_image_mappings": captured_kernel_image_mappings,
+        "capture_image_mapping_events_dropped": stats.image_mapping_events_dropped,
         "explanation_covered_samples": explanation_covered_samples,
         "explanation_coverage_percent": explanation_coverage_percent,
         "processing_seconds": processing_seconds

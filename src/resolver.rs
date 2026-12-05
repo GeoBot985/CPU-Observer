@@ -14,6 +14,10 @@ pub struct ModuleRange {
     pub size: u32,
     pub name: String,
     pub image_path: String,
+    pub timestamp: Option<u32>,
+    pub checksum: Option<u32>,
+    pub loaded_at_raw: Option<i64>,
+    pub unloaded_at_raw: Option<i64>,
 }
 
 #[cfg(windows)]
@@ -89,6 +93,10 @@ pub fn process_modules(pid: u32) -> Vec<ModuleRange> {
             )
             .to_string_lossy()
             .into_owned(),
+            timestamp: None,
+            checksum: None,
+            loaded_at_raw: None,
+            unloaded_at_raw: None,
         });
         ok = unsafe { Module32NextW(snapshot, &mut entry) };
     }
@@ -160,6 +168,10 @@ pub fn kernel_modules() -> Vec<ModuleRange> {
                 size: 0,
                 name,
                 image_path,
+                timestamp: None,
+                checksum: None,
+                loaded_at_raw: None,
+                unloaded_at_raw: None,
             });
             continue;
         };
@@ -168,13 +180,17 @@ pub fn kernel_modules() -> Vec<ModuleRange> {
             size: info.size_of_image,
             name,
             image_path,
+            timestamp: None,
+            checksum: None,
+            loaded_at_raw: None,
+            unloaded_at_raw: None,
         });
     }
     modules
 }
 
 #[cfg(windows)]
-fn normalize_kernel_image_path(path: &str) -> String {
+pub fn normalize_kernel_image_path(path: &str) -> String {
     if let Some(rest) = path.strip_prefix("\\SystemRoot\\")
         && let Some(root) = std::env::var_os("SystemRoot")
     {
@@ -183,7 +199,57 @@ fn normalize_kernel_image_path(path: &str) -> String {
             .to_string_lossy()
             .into_owned();
     }
-    path.strip_prefix("\\??\\").unwrap_or(path).to_string()
+    let path = path.strip_prefix("\\??\\").unwrap_or(path);
+    let mappings = dos_device_mappings();
+    normalize_device_path(path, &mappings).unwrap_or_else(|| path.to_string())
+}
+
+#[cfg(windows)]
+fn dos_device_mappings() -> Vec<(String, String)> {
+    use std::{ffi::OsStr, os::windows::ffi::OsStrExt};
+    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
+
+    ('A'..='Z')
+        .filter_map(|drive| {
+            let device_name = format!("{drive}:");
+            let device: Vec<u16> = OsStr::new(&device_name)
+                .encode_wide()
+                .chain(Some(0))
+                .collect();
+            let mut target = vec![0u16; 1024];
+            let length = unsafe {
+                QueryDosDeviceW(device.as_ptr(), target.as_mut_ptr(), target.len() as u32)
+            } as usize;
+            if length == 0 {
+                return None;
+            }
+            let end = target[..length.min(target.len())]
+                .iter()
+                .position(|unit| *unit == 0)
+                .unwrap_or(length.min(target.len()));
+            let target = String::from_utf16_lossy(&target[..end]);
+            (!target.is_empty()).then_some((device_name, target))
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn normalize_device_path(path: &str, mappings: &[(String, String)]) -> Option<String> {
+    mappings
+        .iter()
+        .filter_map(|(drive, device)| {
+            let rest = path.get(..device.len())?;
+            if !rest.eq_ignore_ascii_case(device) {
+                return None;
+            }
+            let suffix = path.get(device.len()..)?;
+            if !suffix.is_empty() && !suffix.starts_with('\\') {
+                return None;
+            }
+            Some((device.len(), format!("{drive}{suffix}")))
+        })
+        .max_by_key(|(length, _)| *length)
+        .map(|(_, normalized)| normalized)
 }
 
 #[cfg(windows)]
@@ -310,6 +376,7 @@ struct PeSection {
 struct PeInfo {
     machine: u16,
     timestamp: u32,
+    checksum: u32,
     size_of_image: u32,
     bitness: u32,
     sections: Vec<PeSection>,
@@ -341,7 +408,7 @@ fn parse_pe(reader: &mut (impl std::io::Read + std::io::Seek)) -> Option<PeInfo>
     let section_count = u16::from_le_bytes(coff[6..8].try_into().ok()?) as usize;
     let timestamp = u32::from_le_bytes(coff[8..12].try_into().ok()?);
     let optional_size = u16::from_le_bytes(coff[20..22].try_into().ok()?) as usize;
-    if section_count == 0 || section_count > 96 || !(60..=4096).contains(&optional_size) {
+    if section_count == 0 || section_count > 96 || !(68..=4096).contains(&optional_size) {
         return None;
     }
     let mut optional = vec![0u8; optional_size];
@@ -353,6 +420,7 @@ fn parse_pe(reader: &mut (impl std::io::Read + std::io::Seek)) -> Option<PeInfo>
         _ => return None,
     };
     let size_of_image = u32::from_le_bytes(optional[56..60].try_into().ok()?);
+    let checksum = u32::from_le_bytes(optional[64..68].try_into().ok()?);
     if size_of_image == 0 {
         return None;
     }
@@ -370,6 +438,7 @@ fn parse_pe(reader: &mut (impl std::io::Read + std::io::Seek)) -> Option<PeInfo>
     Some(PeInfo {
         machine,
         timestamp,
+        checksum,
         size_of_image,
         bitness,
         sections,
@@ -406,26 +475,32 @@ fn image_instruction_bytes(sample: &Sample, module: &ModuleRange) -> Option<Reso
     if image.size_of_image != module.size {
         return None;
     }
-    let handle = unsafe {
-        OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
-            0,
-            sample.process_id,
-        )
-    };
-    if handle.is_null() {
-        return None;
-    }
-    let remote_info = unsafe { remote_pe_identity(handle, module.base) };
-    unsafe {
-        windows_sys::Win32::Foundation::CloseHandle(handle);
-    }
-    let (machine, timestamp, size_of_image) = remote_info?;
-    if machine != image.machine
-        || timestamp != image.timestamp
-        || size_of_image != image.size_of_image
-    {
-        return None;
+    if let (Some(timestamp), Some(checksum)) = (module.timestamp, module.checksum) {
+        if !matches_captured_image_identity(&image, module, timestamp, checksum) {
+            return None;
+        }
+    } else {
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
+                0,
+                sample.process_id,
+            )
+        };
+        if handle.is_null() {
+            return None;
+        }
+        let remote_info = unsafe { remote_pe_identity(handle, module.base) };
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(handle);
+        }
+        let (machine, timestamp, size_of_image) = remote_info?;
+        if machine != image.machine
+            || timestamp != image.timestamp
+            || size_of_image != image.size_of_image
+        {
+            return None;
+        }
     }
     let rva = sample.instruction_pointer.checked_sub(module.base)?;
     let rva = u32::try_from(rva).ok()?;
@@ -445,6 +520,20 @@ fn image_instruction_bytes(sample: &Sample, module: &ModuleRange) -> Option<Reso
         source: "Matching PE image on disk",
         bitness: image.bitness,
     })
+}
+
+#[cfg(windows)]
+fn matches_captured_image_identity(
+    image: &PeInfo,
+    module: &ModuleRange,
+    timestamp: u32,
+    checksum: u32,
+) -> bool {
+    image.size_of_image == module.size
+        && image.timestamp == timestamp
+        && image.checksum == checksum
+        && module.timestamp == Some(timestamp)
+        && module.checksum == Some(checksum)
 }
 
 #[cfg(windows)]
@@ -528,6 +617,7 @@ mod tests {
         let optional = 0x98;
         bytes[optional..optional + 2].copy_from_slice(&magic.to_le_bytes());
         bytes[optional + 56..optional + 60].copy_from_slice(&0x3000u32.to_le_bytes());
+        bytes[optional + 64..optional + 68].copy_from_slice(&0x8765_4321u32.to_le_bytes());
         let section = optional + 0xF0;
         bytes[section + 8..section + 12].copy_from_slice(&0x1000u32.to_le_bytes());
         bytes[section + 12..section + 16].copy_from_slice(&0x1000u32.to_le_bytes());
@@ -542,6 +632,7 @@ mod tests {
         let info = parse_pe(&mut file).unwrap();
         assert_eq!(info.bitness, 64);
         assert_eq!(info.timestamp, 0x1234_5678);
+        assert_eq!(info.checksum, 0x8765_4321);
         assert_eq!(info.size_of_image, 0x3000);
         assert_eq!(file_offset_for_rva(&info, 0x1010), Some(0x410));
         assert_eq!(file_offset_for_rva(&info, 0x11FF), Some(0x5FF));
@@ -554,5 +645,52 @@ mod tests {
         let mut x64 = Cursor::new(fixture(0x8664, 0x020B));
         assert_eq!(parse_pe(&mut x86).unwrap().bitness, 32);
         assert_eq!(parse_pe(&mut x64).unwrap().bitness, 64);
+    }
+
+    #[test]
+    fn device_image_paths_map_to_the_matching_dos_drive_prefix() {
+        let mappings = vec![
+            ("C:".into(), "\\Device\\HarddiskVolume1".into()),
+            ("D:".into(), "\\Device\\HarddiskVolume10".into()),
+        ];
+        assert_eq!(
+            normalize_device_path(
+                "\\Device\\HarddiskVolume1\\Apps\\cpuobserver_workload.exe",
+                &mappings
+            ),
+            Some("C:\\Apps\\cpuobserver_workload.exe".into())
+        );
+        assert_eq!(
+            normalize_device_path("\\Device\\HarddiskVolume11\\app.exe", &mappings),
+            None
+        );
+    }
+
+    #[test]
+    fn image_reconstruction_requires_loaded_timestamp_checksum_and_size_match() {
+        let mut file = Cursor::new(fixture(0x8664, 0x020B));
+        let image = parse_pe(&mut file).unwrap();
+        let module = ModuleRange {
+            base: 0x1800_0000,
+            size: 0x3000,
+            name: "controlled.exe".into(),
+            image_path: "controlled.exe".into(),
+            timestamp: Some(0x1234_5678),
+            checksum: Some(0x8765_4321),
+            loaded_at_raw: Some(10),
+            unloaded_at_raw: None,
+        };
+        assert!(matches_captured_image_identity(
+            &image,
+            &module,
+            0x1234_5678,
+            0x8765_4321
+        ));
+        assert!(!matches_captured_image_identity(
+            &image,
+            &module,
+            0xDEAD_BEEF,
+            0x8765_4321
+        ));
     }
 }
