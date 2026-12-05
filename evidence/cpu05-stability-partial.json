@@ -1,0 +1,25 @@
+{
+  "run": "CPU-05 stability partial",
+  "build_id": "17200-1796463156495916300-0.1.0",
+  "pid": 16700,
+  "session": "CPU Observer ETW Session 16700 83E9D84D-807C-4FD6-83BE-6458763BE046",
+  "started": "2026-12-05T11:36:23+02:00",
+  "last_active_checkpoint": "2026-12-05T12:20:28+02:00",
+  "elapsed_seconds": 2645,
+  "termination": "Owner reports they likely closed the application manually; exact process-exit cause was not independently confirmed.",
+  "etw_checkpoint": {
+    "buffers_written": 41409,
+    "buffers_lost": 0,
+    "logger_active_before_stop": true
+  },
+  "elevated_cleanup": {
+    "helper_elevated": true,
+    "time": "2026-12-05T12:21:08.9369932+02:00",
+    "stop_exit_code": 0,
+    "stop_output": "The command completed successfully.",
+    "verification_query_exit_code": -2144337918,
+    "session_absent": true
+  },
+  "acceptance": "PARTIAL",
+  "reason": "The optional 60-minute stability criterion did not complete. Core functionality is demonstrated; this is supplementary stress evidence only."
+}

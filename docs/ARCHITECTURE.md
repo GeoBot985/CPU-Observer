@@ -24,3 +24,7 @@ Headless statistics aggregate decoded samples by process and module, report expl
 - PE matching checks machine, timestamp, and image size, but module identity and lifecycle are not tied to ETW rundown.
 - Kernel module name/range attribution is implemented through PSAPI; kernel image byte reconstruction remains unsupported. WOW64 mode selection is implemented but needs native validation against a 32-bit process.
 - The TUI's native end-to-end behavior and resource impact have not been measured.
+
+## CPU-06 review notes
+
+Resolution results identify whether bytes came from live process memory or an identity-checked PE on disk. Image reconstruction checks machine, timestamp, image size, and checksum where captured metadata is available; when it is not available, remote PE headers must match the disk image before reconstruction. Unmapped, inaccessible, or mismatched images remain unresolved. A sampled PID is not a process creation identity: process names are refreshed periodically and TID-to-PID mapping uses snapshots, so reuse can briefly misattribute samples. Module snapshots and decode caches are time/capacity bounded but do not form a lifecycle-complete mapping. History, sample queues, image mappings, and code caches have fixed bounds. The interactive shutdown path restores raw mode/alternate screen on ordinary return and requests capture stop before joining its thread; Ctrl+C restoration and ETW cleanup have not been verified in native terminal interaction.

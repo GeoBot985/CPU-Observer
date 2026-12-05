@@ -1,0 +1,73 @@
+{
+  "started": "2026-12-05T11:40:53.7308425+02:00",
+  "completed": "2026-12-05T11:40:56.3661475+02:00",
+  "build_id": "CPU Observer workload helper v0.1.0 build=17200-1796463156495916300-0.1.0 built_unix=1796463156",
+  "child_count": 8,
+  "all_completed": true,
+  "children": [
+    {
+      "index": 0,
+      "pid": 2872,
+      "exit_code": 0,
+      "completed": true,
+      "log_path": "evidence\\cpu05-lifecycle-logs\\child-0.log",
+      "output": "short-lived workload complete PID=2872 known_function=cpuobserver_known_sequence at=0x00007FF780C438F0"
+    },
+    {
+      "index": 1,
+      "pid": 17192,
+      "exit_code": 0,
+      "completed": true,
+      "log_path": "evidence\\cpu05-lifecycle-logs\\child-1.log",
+      "output": "short-lived workload complete PID=17192 known_function=cpuobserver_known_sequence at=0x00007FF780C438F0"
+    },
+    {
+      "index": 2,
+      "pid": 17080,
+      "exit_code": 0,
+      "completed": true,
+      "log_path": "evidence\\cpu05-lifecycle-logs\\child-2.log",
+      "output": "short-lived workload complete PID=17080 known_function=cpuobserver_known_sequence at=0x00007FF780C438F0"
+    },
+    {
+      "index": 3,
+      "pid": 19388,
+      "exit_code": 0,
+      "completed": true,
+      "log_path": "evidence\\cpu05-lifecycle-logs\\child-3.log",
+      "output": "short-lived workload complete PID=19388 known_function=cpuobserver_known_sequence at=0x00007FF780C438F0"
+    },
+    {
+      "index": 4,
+      "pid": 15712,
+      "exit_code": 0,
+      "completed": true,
+      "log_path": "evidence\\cpu05-lifecycle-logs\\child-4.log",
+      "output": "short-lived workload complete PID=15712 known_function=cpuobserver_known_sequence at=0x00007FF780C438F0"
+    },
+    {
+      "index": 5,
+      "pid": 17268,
+      "exit_code": 0,
+      "completed": true,
+      "log_path": "evidence\\cpu05-lifecycle-logs\\child-5.log",
+      "output": "short-lived workload complete PID=17268 known_function=cpuobserver_known_sequence at=0x00007FF780C438F0"
+    },
+    {
+      "index": 6,
+      "pid": 1432,
+      "exit_code": 0,
+      "completed": true,
+      "log_path": "evidence\\cpu05-lifecycle-logs\\child-6.log",
+      "output": "short-lived workload complete PID=1432 known_function=cpuobserver_known_sequence at=0x00007FF780C438F0"
+    },
+    {
+      "index": 7,
+      "pid": 16528,
+      "exit_code": 0,
+      "completed": true,
+      "log_path": "evidence\\cpu05-lifecycle-logs\\child-7.log",
+      "output": "short-lived workload complete PID=16528 known_function=cpuobserver_known_sequence at=0x00007FF780C438F0"
+    }
+  ]
+}

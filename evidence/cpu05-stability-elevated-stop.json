@@ -1,0 +1,9 @@
+﻿{
+    "elevated":  true,
+    "time":  "2026-12-05T12:21:08.9369932+02:00",
+    "pre_stop_exit":  0,
+    "stop_exit":  0,
+    "stop_output":  "The command completed successfully.",
+    "post_stop_exit":  -2144337918,
+    "post_stop_output":  "\nError:\nData Collector Set was not found."
+}

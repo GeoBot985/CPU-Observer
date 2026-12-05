@@ -1,0 +1,8 @@
+﻿{
+    "console_pid":  12376,
+    "observer_pid":  11872,
+    "observer_path":  "C:\\Users\\Geo\\Documents\\ChatGPT\\CPU Observer\\target\\x86_64-pc-windows-msvc\\release\\cpuobserver.exe",
+    "started":  "2026-12-05T11:48:46.4996313+02:00",
+    "control_file":  "C:\\Users\\Geo\\Documents\\ChatGPT\\CPU Observer\\evidence\\cpu04-command.txt",
+    "command_log":  "C:\\Users\\Geo\\Documents\\ChatGPT\\CPU Observer\\evidence\\cpu04-interaction.jsonl"
+}

@@ -1,0 +1,18 @@
+{
+  "created": "2026-12-05T12:34:00+02:00",
+  "build_id": "17200-1796463156495916300-0.1.0",
+  "overall": "PARTIAL",
+  "requirements": {
+    "interactive_terminal": {"status":"PARTIAL","native_key_sequence":"NOT TESTED","freeze_while_capture_continues":"NOT TESTED","history_navigation":"NOT TESTED","instruction_details":"NOT TESTED","explanation_toggle":"NOT TESTED","colour_toggle":"NOT TESTED","address_module_toggles":"NOT TESTED","minimum_maximum_speed":"NOT TESTED","terminal_resize_maximize":"NOT TESTED","narrow_wide_native":"NOT TESTED","normal_exit_ctrl_c_restoration":"NOT TESTED","clean_etw_native":"NOT TESTED","screenshot":"evidence/cpu04-live-ui-owner.png","status_artifact":"evidence/cpu04-run-status.json"},
+    "architecture_review": {"status":"PARTIAL","reviewed":"explanations, operand direction, attribution, image validation, bounded data structures, shutdown sequence","unresolved":"PID/TID reuse, module lifecycle identity/cache invalidation behavior","mismatched_image_decode":"does_not_reconstruct_on_failed_identity_check"},
+    "wow64": {"status":"NOT TESTED","native_32bit_workload":false},
+    "performance": {"status":"NOT TESTED","matched_enabled_disabled_comparison":false,"single_run_native_stats":"evidence/cpu06-native-final-run.json","full_60_minute_stability":"FAIL","prior_elapsed_seconds":2645},
+    "regression": {"status":"PASS","cargo_fmt_check":"PASS","cargo_clippy_all_targets_all_features":"PASS","cargo_test_workspace_debug":"PASS (31)","cargo_test_workspace_release":"PASS (31)","cargo_build_release":"PASS","final_build_id":"17200-1796463156495916300-0.1.0"},
+    "final_native_acceptance": {"status":"PARTIAL","headless_60s":"PASS","interactive":"NOT TESTED","report":"evidence/cpu06-native-final-run.json"},
+    "documentation": {"status":"PASS","files":["README.md","docs/ARCHITECTURE.md","docs/LIMITATIONS.md","docs/MILESTONES.md"]},
+    "licensing": {"status":"PARTIAL","inventory_and_available_texts_in_archive":true,"policy_review_required":true},
+    "archive": {"status":"PASS","path":"dist/cpuobserver-v0.1.0-windows-x64.zip","verified_entries":62,"embedded_elevation_manifests":"PASS"},
+    "checksums": {"status":"PASS","evidence":"evidence/cpu06-release.json"},
+    "commit": {"status":"NOT COMPLETE","reason":"Validation and release edits remain uncommitted in shared working tree"}
+  }
+}

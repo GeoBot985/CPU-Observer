@@ -31,3 +31,7 @@ The observer may display the standard UAC prompt. The workload does not request 
 ## Milestones and limitations
 
 See docs/MILESTONES.md, docs/ARCHITECTURE.md, and docs/LIMITATIONS.md. Native feasibility evidence from the physical machine was supplied by the project owner and is identified as such.
+
+## Release archive
+
+The Windows x64 v0.1 archive is `dist/cpuobserver-v0.1.0-windows-x64.zip`. It contains the application, diagnostic probe, controlled workload helper, source manifest, lockfile, README, specification, validation status documents, and dependency notice/licence texts. SHA-256 digests for the archive and executables are recorded in `evidence/cpu06-release.json`. The archive's production executables embed the standard `requireAdministrator` manifest. Consult the milestone report for requirements that remain partial or untested; packaging does not imply those checks passed.
