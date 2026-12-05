@@ -112,6 +112,21 @@
     "bounded_capture_and_headless_retention": "verified",
     "headless_json_case_variants": "normalized lower-case labels for PowerShell 5.1 compatibility"
   },
-  "cpu04_native_interaction": "not validated: computer-use skill prohibits automating Windows terminal applications",
-  "cpu05": "pending 60-minute stability run, matched system overhead, lifecycle stress, session-conflict and packaging checks"
+  "cpu04_native_interaction": "Owner-supplied screenshot confirms the live TUI in an elevated PowerShell window; Codex-native key, resize and terminal-restoration checks remain unverified.",
+  "cpu05": {
+    "functional_validation": "Core capture, concurrent session operation, lifecycle stress and Windows x64 release packaging demonstrated",
+    "stability_run": {
+      "status": "partial",
+      "elapsed_seconds": 2645,
+      "requested_duration_seconds": 3600,
+      "last_buffers_lost": 0,
+      "logger_stopped_cleanly": true,
+      "details": "Owner reports likely closing the application manually; see evidence/cpu05-stability-partial.json."
+    },
+    "remaining_polish": [
+      "Matched monitored-versus-unmonitored system overhead comparison",
+      "Targeted interactive keyboard, resize and terminal restoration validation",
+      "Long-duration stability acceptance was not pursued after owner said the long run was unnecessary"
+    ]
+  }
 }

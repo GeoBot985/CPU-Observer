@@ -11,7 +11,7 @@
     "final_native_acceptance": {"status":"PARTIAL","headless_60s":"PASS","interactive":"NOT TESTED","report":"evidence/cpu06-native-final-run.json"},
     "documentation": {"status":"PASS","files":["README.md","docs/ARCHITECTURE.md","docs/LIMITATIONS.md","docs/MILESTONES.md"]},
     "licensing": {"status":"PARTIAL","inventory_and_available_texts_in_archive":true,"policy_review_required":true},
-    "archive": {"status":"PASS","path":"dist/cpuobserver-v0.1.0-windows-x64.zip","verified_entries":62,"embedded_elevation_manifests":"PASS"},
+    "archive": {"status":"PASS","path":"dist/cpuobserver-v0.1.0-windows-x64.zip","verified_entries":68,"embedded_elevation_manifests":"PASS"},
     "checksums": {"status":"PASS","evidence":"evidence/cpu06-release.json"},
     "commit": {"status":"NOT COMPLETE","reason":"Validation and release edits remain uncommitted in shared working tree"}
   }

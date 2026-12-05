@@ -1,9 +1,9 @@
 {
-  "created": "2026-12-05T11:38:43.4619832+02:00",
+  "created": "2026-12-05T12:32:47.9490756+02:00",
   "build_id": "17200-1796463156495916300-0.1.0",
   "package_path": "dist/cpuobserver-v0.1.0-windows-x64.zip",
-  "zip_sha256": "BF2ADAAD61FA66EAEC0D980DD04AA077C79344EBF939EECB603B126745DC66EC",
-  "zip_bytes": 854641,
+  "zip_sha256": "B7DE86C51E41305950174A376027A1C4F3ED547F2D5F5C415D82A568EC8A8B60",
+  "zip_bytes": 925738,
   "release_artifacts": [
     {
       "name": "cpuobserver.exe",
@@ -26,6 +26,6 @@
     "etw_probe_requireAdministrator": true,
     "method": "Windows SDK mt.exe resource extraction"
   },
-  "archive_file_count": 8,
-  "archive_integrity": "ZIP opened and all eight expected entries enumerated"
+  "archive_file_count": 68,
+  "archive_integrity": "ZIP opened and 68 entries verified; final archive includes current documentation and dependency inventory/licence texts. See evidence/cpu06-release.json for complete hashes and contents."
 }
