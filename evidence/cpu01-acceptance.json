@@ -1,5 +1,5 @@
 {
-  "expected_build_id": "15860-1796462590837170000-0.1.0",
+  "expected_build_id": "17200-1796463156495916300-0.1.0",
   "observer_exit_code": 0,
   "accepted": true,
   "checks": {
@@ -20,37 +20,37 @@
     "short_lived_process_image_fallback": true
   },
   "short_lived_processes_checked": [
-    3976,
-    19116,
-    14508,
-    15684,
-    18248
+    13868,
+    8144,
+    2268,
+    8648,
+    17728
   ],
   "short_lived_image_fallback_verified": [
-    3976,
-    19116,
-    14508,
-    15684,
-    18248
+    13868,
+    8144,
+    2268,
+    8648,
+    17728
   ],
-  "build_id": "15860-1796462590837170000-0.1.0",
-  "samples": 951168,
-  "decoded_samples": 103300,
+  "build_id": "17200-1796463156495916300-0.1.0",
+  "samples": 951679,
+  "decoded_samples": 938592,
   "user_resolution": {
-    "decoded_samples": 85480,
-    "image_based_samples": 7192,
-    "live_memory_samples": 78288,
-    "resolution_coverage_percent": 9.158908345556997,
-    "samples": 933299,
-    "unresolved_samples": 847819
+    "decoded_samples": 922578,
+    "image_based_samples": 8325,
+    "live_memory_samples": 914253,
+    "resolution_coverage_percent": 98.60458256112967,
+    "samples": 935634,
+    "unresolved_samples": 13056
   },
   "kernel_resolution": {
-    "decoded_samples": 17820,
-    "image_based_samples": 17820,
+    "decoded_samples": 16014,
+    "image_based_samples": 16014,
     "live_memory_samples": 0,
-    "resolution_coverage_percent": 99.72578208069842,
-    "samples": 17869,
-    "unresolved_samples": 49
+    "resolution_coverage_percent": 99.80679339358055,
+    "samples": 16045,
+    "unresolved_samples": 31
   },
   "raw_report": "evidence/cpu01-last-run.json",
   "workload_log": "evidence/cpu01-workload.log"

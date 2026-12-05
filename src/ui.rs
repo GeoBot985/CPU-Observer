@@ -4,7 +4,7 @@ use crate::{
     resolver,
 };
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEventKind},
+    event::{self, Event, KeyEventKind},
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
@@ -25,7 +25,6 @@ use std::{
 };
 
 const HISTORY_CAPACITY: usize = 100_000;
-const DISPLAY_SPEEDS: [u64; 7] = [2, 10, 30, 120, 500, 1_000, u64::MAX];
 
 struct Row {
     sequence: u64,
@@ -115,14 +114,7 @@ fn ui_loop(
     let mut module_ranges = HashMap::<u32, (Vec<resolver::ModuleRange>, Instant)>::new();
     let mut kernel_ranges = None::<(Vec<resolver::ModuleRange>, Instant)>;
     let mut code_cache = HashMap::<(u32, u64), (Option<Decoded>, &'static str)>::new();
-    let mut frozen = false;
-    let mut explanations = true;
-    let mut color = initial_color;
-    let mut addresses = true;
-    let mut show_modules = true;
-    let mut details = false;
-    let mut help = false;
-    let mut selected_from_end = 0usize;
+    let mut controls = crate::ui_controls::UiState::new(initial_speed, initial_color);
     let mut received = 0u64;
     let mut displayed = 0u64;
     let mut highest_displayed_sequence = 0u64;
@@ -136,7 +128,6 @@ fn ui_loop(
     let mut rate_window_start = Instant::now();
     let mut rate_window_samples = 0u64;
     let mut observed_rate = 0u64;
-    let mut speed = initial_speed;
     loop {
         let mut batch: Vec<Sample> = receiver.try_iter().collect();
         let disconnected = match receiver.try_recv() {
@@ -155,16 +146,17 @@ fn ui_loop(
             rate_window_samples = 0;
             rate_window_start = Instant::now();
         }
-        let elapsed_slots = if speed == u64::MAX {
+        let elapsed_slots = if controls.speed == u64::MAX {
             batch.len()
         } else {
-            (last_display_slot.elapsed().as_secs_f64() * speed as f64).floor() as usize
+            (last_display_slot.elapsed().as_secs_f64() * controls.speed as f64).floor() as usize
         };
         let selected = elapsed_slots.min(batch.len());
-        if speed == u64::MAX {
+        if controls.speed == u64::MAX {
             last_display_slot = Instant::now();
         } else if elapsed_slots > 0 {
-            last_display_slot += Duration::from_secs_f64(elapsed_slots as f64 / speed as f64);
+            last_display_slot +=
+                Duration::from_secs_f64(elapsed_slots as f64 / controls.speed as f64);
         }
         skipped += (batch.len() - selected) as u64;
         let batch_len = batch.len();
@@ -235,8 +227,9 @@ fn ui_loop(
                 history.pop_front();
                 history_evicted += 1;
             }
-            if frozen {
-                selected_from_end = selected_from_end
+            if controls.frozen {
+                controls.selected_from_end = controls
+                    .selected_from_end
                     .saturating_add(1)
                     .min(history.len().saturating_sub(1));
             }
@@ -254,78 +247,23 @@ fn ui_loop(
         if event::poll(Duration::from_millis(20))?
             && let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
+            && !controls.handle_key(key, history.len())
         {
-            if crate::ui_controls::is_quit_key(key) {
-                break;
-            }
-            match key.code {
-                KeyCode::Char(' ') => {
-                    frozen = !frozen;
-                    selected_from_end = 0;
-                }
-                KeyCode::Char('e') => explanations = !explanations,
-                KeyCode::Char('c') => color = !color,
-                KeyCode::Char('a') => addresses = !addresses,
-                KeyCode::Char('m') => show_modules = !show_modules,
-                KeyCode::Char('d') => details = !details,
-                KeyCode::Char('h') => help = !help,
-                KeyCode::Char('+') | KeyCode::Char('=') => {
-                    speed = DISPLAY_SPEEDS
-                        .iter()
-                        .copied()
-                        .find(|rate| *rate > speed)
-                        .unwrap_or(u64::MAX)
-                }
-                KeyCode::Char('-') => {
-                    speed = DISPLAY_SPEEDS
-                        .iter()
-                        .rev()
-                        .copied()
-                        .find(|rate| *rate < speed)
-                        .unwrap_or(2)
-                }
-                KeyCode::Up => {
-                    frozen = true;
-                    selected_from_end = selected_from_end
-                        .saturating_add(1)
-                        .min(history.len().saturating_sub(1));
-                }
-                KeyCode::Down => {
-                    selected_from_end = selected_from_end.saturating_sub(1);
-                }
-                KeyCode::Home => {
-                    frozen = true;
-                    selected_from_end = history.len().saturating_sub(1);
-                }
-                KeyCode::End => {
-                    selected_from_end = 0;
-                    frozen = false;
-                }
-                KeyCode::PageUp => {
-                    frozen = true;
-                    selected_from_end = selected_from_end
-                        .saturating_add(20)
-                        .min(history.len().saturating_sub(1));
-                }
-                KeyCode::PageDown => {
-                    selected_from_end = selected_from_end.saturating_sub(20);
-                }
-                _ => {}
-            }
+            break;
         }
         terminal.draw(|frame| {
-            let areas = layout_areas(frame.area(), details);
-            let speed_label = if speed == u64::MAX { "MAX".to_string() } else { speed.to_string() };
+            let areas = layout_areas(frame.area(), controls.details);
+            let speed_label = if controls.speed == u64::MAX { "MAX".to_string() } else { controls.speed.to_string() };
             let address_total = user_address_samples + kernel_address_samples;
             let kernel_percent = kernel_address_samples
                 .saturating_mul(100)
                 .checked_div(address_total)
                 .unwrap_or(0);
             let sampled_processes = process_names.keys().filter(|pid| **pid != 0).count();
-            let title = format!("CPU OBSERVER v0.1   {}   {} samples/s ETW   display {speed_label}/s   CPUs {}   sampled PIDs {sampled_processes}   kernel IPs {kernel_percent}% (address heuristic)   decoded {decoded_total}   shown {displayed}   skipped {skipped}   evicted {history_evicted}   queue drops {}   received {received}", if frozen { "FROZEN" } else { "LIVE" }, observed_rate, std::thread::available_parallelism().map(usize::from).unwrap_or(1), capture::queue_overflow_count());
+            let title = format!("CPU OBSERVER v0.1   {}   {} samples/s ETW   display {speed_label}/s   CPUs {}   sampled PIDs {sampled_processes}   kernel IPs {kernel_percent}% (address heuristic)   decoded {decoded_total}   shown {displayed}   skipped {skipped}   evicted {history_evicted}   queue drops {}   received {received}", if controls.frozen { "FROZEN" } else { "LIVE" }, observed_rate, std::thread::available_parallelism().map(usize::from).unwrap_or(1), capture::queue_overflow_count());
             frame.render_widget(Paragraph::new(title).block(Block::default().borders(Borders::ALL).title("System-wide sampled profile")), areas[0]);
             let height = areas[1].height.saturating_sub(2) as usize;
-            let end = if frozen { history.len().saturating_sub(selected_from_end) } else { history.len() };
+            let end = if controls.frozen { history.len().saturating_sub(controls.selected_from_end) } else { history.len() };
             let start = end.saturating_sub(height);
             let mut lines = Vec::new();
             for row in history.iter().skip(start).take(end.saturating_sub(start)) {
@@ -333,16 +271,16 @@ fn ui_loop(
                     highest_displayed_sequence = row.sequence;
                     displayed += 1;
                 }
-                let ip = if addresses { format!(" 0x{:016X}", row.sample.instruction_pointer) } else { String::new() };
+                let ip = if controls.addresses { format!(" 0x{:016X}", row.sample.instruction_pointer) } else { String::new() };
                 let (assembly, explanation, cat) = row.decoded.as_ref().map(|d| (d.assembly.as_str(), d.explanation.as_str(), d.category)).unwrap_or(("<unresolved>", "Instruction bytes unavailable", Category::Other));
-                let style = if !color { Style::default() } else { Style::default().fg(match cat { Category::Data => Color::Green, Category::Control => Color::Yellow, Category::Stack => Color::Cyan, Category::Simd => Color::Magenta, Category::System => Color::LightRed, Category::Other => if row.decoded.is_some() { Color::White } else { Color::DarkGray } }) };
-                let mut text = format!("CPU {:02} {:<22} {:<18} TID {:>6} PID {:>6}{}  {:<34}", row.sample.logical_processor, row.process, if show_modules { row.module.as_str() } else { "" }, row.sample.thread_id, row.sample.process_id, ip, assembly);
-                if explanations { text.push_str("  "); text.push_str(explanation); }
+                let style = if !controls.color { Style::default() } else { Style::default().fg(match cat { Category::Data => Color::Green, Category::Control => Color::Yellow, Category::Stack => Color::Cyan, Category::Simd => Color::Magenta, Category::System => Color::LightRed, Category::Other => if row.decoded.is_some() { Color::White } else { Color::DarkGray } }) };
+                let mut text = format!("CPU {:02} {:<22} {:<18} TID {:>6} PID {:>6}{}  {:<34}", row.sample.logical_processor, row.process, if controls.show_modules { row.module.as_str() } else { "" }, row.sample.thread_id, row.sample.process_id, ip, assembly);
+                if controls.explanations { text.push_str("  "); text.push_str(explanation); }
                 lines.push(Line::from(Span::styled(text, style)));
             }
             frame.render_widget(Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title("CPU PROCESS / THREAD / ADDRESS / ASSEMBLY / EXPLANATION")), areas[1]);
-            if details {
-                let detail = history.iter().rev().nth(selected_from_end).map(|row| {
+            if controls.details {
+                let detail = history.iter().rev().nth(controls.selected_from_end).map(|row| {
                     let bytes = row.decoded.as_ref().map(|decoded| decoded.bytes.iter().map(|byte| format!("{byte:02X}")).collect::<Vec<_>>().join(" ")).unwrap_or_else(|| "unavailable".into());
                     let assembly = row.decoded.as_ref().map_or("<unresolved>", |decoded| decoded.assembly.as_str());
                     let explanation = row.decoded.as_ref().map_or("Instruction bytes unavailable", |decoded| decoded.explanation.as_str());
@@ -350,9 +288,9 @@ fn ui_loop(
                 }).unwrap_or_else(|| "No sample selected".into());
                 frame.render_widget(Paragraph::new(detail).block(Block::default().borders(Borders::ALL).title("Selected sample details")), areas[2]);
             } else {
-            let help_text = if help {
+            let help_text = if controls.help {
                 "Q/Esc quit | Space freeze display only | Up/Down history | PageUp/PageDown page | Home oldest | End live | +/- speed | E explanations | C colors | A addresses | M modules | D byte details | H close help"
-            } else if details {
+            } else if controls.details {
                 "D close details | E explanations | C colors | A addresses | M modules | +/- speed | arrows/page/home/end history | Space freeze | Q exit"
             } else {
                 "Space freeze | +/- speed | Up/Down history | E explanation | C color | A address | M module | D details | H help | Q exit"
