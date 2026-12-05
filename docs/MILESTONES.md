@@ -22,7 +22,7 @@ The Ratatui terminal consumes a bounded channel of real ETW samples, retains up 
 
 ## CPU-05 — Optimisation and production validation: not complete
 
-The Windows release executable and diagnostic probe build. Formatting, strict Clippy, and all 31 debug/release unit tests pass. The latest 60-second capture-plus-decode run measured 0.65% of total machine CPU capacity, 62.0 MiB peak working set and 53.9 MiB private bytes at end, below the 100 MiB target for this workload. This is a single-run process measurement, not a matched monitored-versus-unmonitored system overhead comparison. A 60-minute stability run, lifecycle stress, session-conflict validation, packaged release checks and additional performance-target measurements remain outstanding.
+The Windows release executable and diagnostic probe build. Formatting, strict Clippy, and all 31 debug/release unit tests pass. The latest 60-second capture-plus-decode run measured 0.65% of total machine CPU capacity, 62.0 MiB peak working set and 53.9 MiB private bytes at end, below the 100 MiB target for this workload. This is a single-run process measurement, not a matched monitored-versus-unmonitored system overhead comparison. A 10-second concurrent-instance check succeeded with 15,366 samples, zero losses and clean shutdown; no session conflict occurred with the unique session configuration. The Windows x64 release package passed manifest extraction and archive inspection (`evidence/cpu05-packaging.json`). The 60-minute stability capture is running; matched system-overhead measurement remains outstanding.
 
 ## Build, evidence, and direct validation
 

@@ -3,3 +3,4 @@
 *.etl.NGENPDB/
 **/*.etl
 **/*.etl.NGENPDB/
+dist/

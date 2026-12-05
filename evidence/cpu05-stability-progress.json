@@ -1,0 +1,13 @@
+{
+  "observed": "2026-12-05T11:40:03.8888376+02:00",
+  "process_id": 16700,
+  "build_id": "17200-1796463156495916300-0.1.0",
+  "duration_seconds": 3600,
+  "session_name": "CPU Observer ETW Session 16700 83E9D84D-807C-4FD6-83BE-6458763BE046",
+  "session_status": "Running",
+  "buffers_written": 3563,
+  "buffers_lost": 0,
+  "process_cpu_seconds": 10.109375,
+  "working_set_bytes": 41431040,
+  "initial_report": "pending until clean shutdown"
+}
