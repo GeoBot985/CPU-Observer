@@ -1,0 +1,38 @@
+name: Windows CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64 checks
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+
+      - name: Verify formatting
+        run: cargo fmt -- --check
+
+      - name: Run strict Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run debug tests
+        run: cargo test --locked
+
+      - name: Run release tests
+        run: cargo test --locked --release
+
+      - name: Compile release executable
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc

@@ -1,0 +1,40 @@
+name: Bug report
+description: Report a reproducible problem with CPU Observer
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "Please do not include raw ETW traces, process identifiers, usernames, or private application data."
+  - type: input
+    id: version
+    attributes:
+      label: CPU Observer version
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and architecture
+      placeholder: "Windows 11 x64"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: sanitized
+    attributes:
+      label: Sanitized diagnostics
+      description: Remove usernames, process identifiers, paths, and unrelated process details.
+    validations:
+      required: false

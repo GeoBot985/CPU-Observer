@@ -1,7 +1,0 @@
-{
-  "source": "owner-supplied screenshot attachment",
-  "destination": "evidence\\cpu04-live-ui-owner.png",
-  "sha256": "5CEEC14C520E9B975BF60553D72C85FCBA19317F150000141193386B91B595A4",
-  "bytes": 253951,
-  "description": "CPU Observer live TUI visible in an elevated Windows PowerShell 5.1 console, showing sampled instructions and live counters"
-}

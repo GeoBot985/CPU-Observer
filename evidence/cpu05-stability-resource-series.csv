@@ -1,4 +1,0 @@
-timestamp,elapsed_seconds,process_running,cpu_seconds,working_set_bytes,private_bytes,handles,threads,session_running,buffers_written,buffers_lost
-2026-12-05T12:16:36.2228162+02:00,2413,true,97.59,82014208,95051776,114,3,true,37962,0
-2026-12-05T12:20:28+02:00,2645,false,,,,,true,41409,0
-2026-12-05T12:21:08.9369932+02:00,2685,false,,,,,false,41409,0

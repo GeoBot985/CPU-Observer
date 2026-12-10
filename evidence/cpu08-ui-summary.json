@@ -32,6 +32,11 @@
   "ctrl_c_restored_output": true,
   "ctrl_c_etw_absent": true,
   "screenshot": "evidence/cpu08-release-terminal.png",
+  "public_screenshot_redactions": [
+    "process names",
+    "thread IDs",
+    "process IDs"
+  ],
   "normal_exit_process_terminated": true,
   "ctrl_c_process_terminated": true
 }

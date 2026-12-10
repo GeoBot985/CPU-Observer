@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-labelledby="title desc">
+  <title id="title">CPU Observer</title><desc id="desc">System-wide sampled CPU instruction insight for Windows.</desc>
+  <defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#07111f"/><stop offset="1" stop-color="#102b3a"/></linearGradient><pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#56d6c2" stroke-opacity=".08"/></pattern></defs>
+  <rect width="1200" height="300" rx="18" fill="url(#bg)"/><rect width="1200" height="300" rx="18" fill="url(#grid)"/>
+  <g stroke="#56d6c2" stroke-opacity=".42" stroke-width="2"><path d="M0 68h130m-130 80h110m-110 82h130m930-164h140m-150 82h150m-140 82h140"/></g>
+  <text x="62" y="119" fill="#f4f7fb" font-family="Segoe UI,Arial,sans-serif" font-size="54" font-weight="700" letter-spacing="2">CPU OBSERVER</text>
+  <text x="66" y="174" fill="#56d6c2" font-family="Segoe UI,Arial,sans-serif" font-size="25">System-wide sampled CPU instruction insight</text>
+  <text x="66" y="221" fill="#a9bacb" font-family="Segoe UI,Arial,sans-serif" font-size="20">Windows ETW  ·  Rust  ·  x86/x64 decoding</text>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="950" y="76" width="150" height="150" rx="22" stroke="#dce8f5" stroke-width="4" fill="#56d6c2" fill-opacity=".04"/>
+    <g stroke="#56d6c2" stroke-width="5"><path d="M980 57v19m30-19v19m30-19v19m30-19v19m-90 150v19m30-19v19m30-19v19m30-19v19m-169-139h19m-19 30h19m-19 30h19m-19 30h19m150-90h19m-19 30h19m-19 30h19m-19 30h19"/><path d="M974 151h27l16-29 19 56 17-27h32" stroke-width="7"/></g>
+    <circle cx="1080" cy="151" r="6" fill="#ffba66" stroke="none"/>
+  </g>
+</svg>

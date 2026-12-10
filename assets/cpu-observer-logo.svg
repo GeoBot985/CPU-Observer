@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="t d">
+  <title id="t">CPU Observer mark</title>
+  <desc id="d">A processor outline with a sampled instruction pulse.</desc>
+  <rect width="256" height="256" rx="44" fill="#07111f"/>
+  <g fill="none" stroke="#56d6c2" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M82 58v20M112 58v20M144 58v20M174 58v20M82 178v20M112 178v20M144 178v20M174 178v20M58 82h20M58 112h20M58 144h20M58 174h20M178 82h20M178 112h20M178 144h20M178 174h20"/>
+    <rect x="78" y="78" width="100" height="100" rx="14" stroke="#dce8f5"/>
+    <path d="M94 132h20l12-25 16 47 12-22h12"/>
+  </g>
+  <circle cx="164" cy="132" r="6" fill="#ffba66"/>
+</svg>

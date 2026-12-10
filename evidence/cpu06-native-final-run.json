@@ -1,9 +1,0 @@
-{
-  "timestamp": "2026-12-05T12:30:46.0276487+02:00",
-  "build_id": "17200-1796463156495916300-0.1.0",
-  "run_pid": 3044,
-  "exit_code": 0,
-  "duration_seconds": 60.2415265,
-  "samples": 95176,
-  "report_path": "evidence/cpu01-last-run.json"
-}

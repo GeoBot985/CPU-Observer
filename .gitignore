@@ -1,6 +1,15 @@
 /target
+/capture/
 *.etl
 *.etl.NGENPDB/
 **/*.etl
 **/*.etl.NGENPDB/
 dist/
+
+# Retain only sanitized release acceptance summaries in the public source tree.
+/evidence/*
+!/evidence/cpu08-artifacts.json
+!/evidence/cpu08-native-matched-summary.json
+!/evidence/cpu08-native-stability-summary.json
+!/evidence/cpu08-ui-summary.json
+!/evidence/cpu08-release-terminal.png
