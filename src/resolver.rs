@@ -8,16 +8,61 @@ pub struct ResolvedCode {
     pub bitness: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ResolutionFailure {
+    MissingProcessIdentity,
+    ModuleNotMapped,
+    LiveMemoryUnavailable,
+    ImageUnavailable,
+    ImageIdentityMismatch,
+    AddressOutsideImage,
+    UnbackedImageBytes,
+    ImageReadFailed,
+    DecoderRejected,
+}
+
+impl ResolutionFailure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingProcessIdentity => "missing_process_identity",
+            Self::ModuleNotMapped => "module_not_mapped_at_sample_time",
+            Self::LiveMemoryUnavailable => "live_memory_unavailable",
+            Self::ImageUnavailable => "image_unavailable_or_invalid",
+            Self::ImageIdentityMismatch => "image_identity_mismatch",
+            Self::AddressOutsideImage => "address_outside_mapped_image",
+            Self::UnbackedImageBytes => "image_rva_has_no_file_backing",
+            Self::ImageReadFailed => "image_file_read_failed",
+            Self::DecoderRejected => "decoder_rejected_instruction_bytes",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ModuleRange {
     pub base: u64,
     pub size: u32,
+    pub process_generation: Option<u64>,
     pub name: String,
     pub image_path: String,
     pub timestamp: Option<u32>,
     pub checksum: Option<u32>,
     pub loaded_at_raw: Option<i64>,
     pub unloaded_at_raw: Option<i64>,
+}
+
+#[cfg(windows)]
+pub fn module_valid_for_sample(sample: &Sample, module: &ModuleRange) -> bool {
+    module.process_generation == sample.process_generation
+        && sample.timestamp_raw != 0
+        && module
+            .loaded_at_raw
+            .is_none_or(|loaded| sample.timestamp_raw >= loaded)
+        && module
+            .unloaded_at_raw
+            .is_none_or(|unloaded| sample.timestamp_raw < unloaded)
+        && module.size > 0
+        && sample.instruction_pointer >= module.base
+        && sample.instruction_pointer < module.base.saturating_add(module.size as u64)
 }
 
 #[cfg(windows)]
@@ -83,6 +128,7 @@ pub fn process_modules(pid: u32) -> Vec<ModuleRange> {
         modules.push(ModuleRange {
             base: entry.modBaseAddr as u64,
             size: entry.modBaseSize,
+            process_generation: None,
             name,
             image_path: OsString::from_wide(
                 &entry.szExePath[..entry
@@ -166,6 +212,7 @@ pub fn kernel_modules() -> Vec<ModuleRange> {
             modules.push(ModuleRange {
                 base: base as usize as u64,
                 size: 0,
+                process_generation: None,
                 name,
                 image_path,
                 timestamp: None,
@@ -178,6 +225,7 @@ pub fn kernel_modules() -> Vec<ModuleRange> {
         modules.push(ModuleRange {
             base: base as usize as u64,
             size: info.size_of_image,
+            process_generation: None,
             name,
             image_path,
             timestamp: None,
@@ -296,70 +344,81 @@ pub fn live_instruction_bytes(sample: &Sample) -> Option<ResolvedCode> {
 }
 
 #[cfg(windows)]
-pub fn resolve_instruction_bytes(sample: &Sample, modules: &[ModuleRange]) -> Option<ResolvedCode> {
-    let module = modules.iter().find(|module| {
-        sample.instruction_pointer >= module.base
-            && sample.instruction_pointer < module.base.saturating_add(module.size as u64)
-    });
-    let bitness = module
-        .and_then(|module| cached_image_bitness(&module.image_path))
-        .unwrap_or_else(|| process_bitness(sample.process_id));
-    if let Some(mut code) = live_instruction_bytes(sample) {
-        code.bitness = bitness;
-        return Some(code);
+pub fn resolve_instruction_bytes(
+    sample: &Sample,
+    modules: &[ModuleRange],
+) -> Result<ResolvedCode, ResolutionFailure> {
+    let is_kernel = sample.instruction_pointer & (1u64 << 63) != 0;
+    if !is_kernel && sample.process_id == 0 {
+        return Err(ResolutionFailure::MissingProcessIdentity);
     }
-    let module = module?;
+    if !is_kernel
+        && sample.process_generation.is_some()
+        && !sample.thread_generation.is_some_and(|generation| {
+            crate::capture::is_active_thread_lifetime(
+                sample.thread_id,
+                sample.process_id,
+                generation,
+            )
+        })
+    {
+        return Err(ResolutionFailure::MissingProcessIdentity);
+    }
+    let module = modules
+        .iter()
+        .find(|module| module_valid_for_sample(sample, module));
+    let module = module.or_else(|| {
+        modules.iter().find(|module| {
+            module.base <= sample.instruction_pointer
+                && sample.instruction_pointer < module.base.saturating_add(u64::from(module.size))
+                && module.loaded_at_raw.is_some_and(|loaded| {
+                    sample.timestamp_raw != 0 && sample.timestamp_raw >= loaded
+                })
+                && module.unloaded_at_raw.is_none_or(|unloaded| {
+                    sample.timestamp_raw != 0 && sample.timestamp_raw < unloaded
+                })
+        })
+    });
+    let module = module.ok_or(ResolutionFailure::ModuleNotMapped)?;
+    if sample.process_generation.is_none() {
+        return image_instruction_bytes(sample, module);
+    }
+    if sample.process_id != 0
+        && let Some(generation) = sample.process_generation
+        && crate::capture::is_active_process_generation(sample.process_id, generation)
+        && crate::capture::is_active_image_mapping(
+            sample.process_id,
+            generation,
+            module.base,
+            module.loaded_at_raw,
+        )
+        && let Some(bitness) = process_bitness(sample.process_id)
+        && let Some(mut code) = live_instruction_bytes(sample)
+    {
+        code.bitness = bitness;
+        return Ok(code);
+    }
     image_instruction_bytes(sample, module)
 }
 
 #[cfg(windows)]
-fn cached_image_bitness(path: &str) -> Option<u32> {
-    use std::sync::{Mutex, OnceLock};
-    struct CachedBitness {
-        value: Option<u32>,
-        checked: std::time::Instant,
-    }
-    static CACHE: OnceLock<Mutex<std::collections::HashMap<String, CachedBitness>>> =
-        OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    if let Some(entry) = cache.lock().ok()?.get(path)
-        && entry.checked.elapsed() < std::time::Duration::from_secs(30)
-    {
-        return entry.value;
-    }
-    let value = pe_info_from_path(path).map(|info| info.bitness);
-    let mut entries = cache.lock().ok()?;
-    if entries.len() >= 4096 {
-        entries.clear();
-    }
-    entries.insert(
-        path.to_string(),
-        CachedBitness {
-            value,
-            checked: std::time::Instant::now(),
-        },
-    );
-    value
-}
-
-#[cfg(windows)]
-fn process_bitness(pid: u32) -> u32 {
+fn process_bitness(pid: u32) -> Option<u32> {
     use windows_sys::Win32::System::Threading::{
         IsWow64Process, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     if pid == 0 {
-        return 64;
+        return None;
     }
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if process.is_null() {
-        return 64;
+        return None;
     }
     let mut wow64 = 0;
     let success = unsafe { IsWow64Process(process, &mut wow64) };
     unsafe {
         windows_sys::Win32::Foundation::CloseHandle(process);
     }
-    if success != 0 && wow64 != 0 { 32 } else { 64 }
+    (success != 0).then_some(if wow64 != 0 { 32 } else { 64 })
 }
 
 #[cfg(windows)]
@@ -463,7 +522,10 @@ fn file_offset_for_rva(image: &PeInfo, rva: u32) -> Option<u32> {
 }
 
 #[cfg(windows)]
-fn image_instruction_bytes(sample: &Sample, module: &ModuleRange) -> Option<ResolvedCode> {
+fn image_instruction_bytes(
+    sample: &Sample,
+    module: &ModuleRange,
+) -> Result<ResolvedCode, ResolutionFailure> {
     use std::{
         fs::File,
         io::{Read, Seek, SeekFrom},
@@ -471,13 +533,15 @@ fn image_instruction_bytes(sample: &Sample, module: &ModuleRange) -> Option<Reso
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
     };
-    let image = pe_info_from_path(&module.image_path)?;
+    let image = pe_info_from_path(&module.image_path).ok_or(ResolutionFailure::ImageUnavailable)?;
     if image.size_of_image != module.size {
-        return None;
+        return Err(ResolutionFailure::ImageIdentityMismatch);
     }
-    if let (Some(timestamp), Some(checksum)) = (module.timestamp, module.checksum) {
+    if let (Some(timestamp), Some(checksum)) = (module.timestamp, module.checksum)
+        && timestamp != 0
+    {
         if !matches_captured_image_identity(&image, module, timestamp, checksum) {
-            return None;
+            return Err(ResolutionFailure::ImageIdentityMismatch);
         }
     } else {
         let handle = unsafe {
@@ -488,34 +552,50 @@ fn image_instruction_bytes(sample: &Sample, module: &ModuleRange) -> Option<Reso
             )
         };
         if handle.is_null() {
-            return None;
+            return Err(ResolutionFailure::LiveMemoryUnavailable);
         }
         let remote_info = unsafe { remote_pe_identity(handle, module.base) };
         unsafe {
             windows_sys::Win32::Foundation::CloseHandle(handle);
         }
-        let (machine, timestamp, size_of_image) = remote_info?;
+        let (machine, timestamp, size_of_image) =
+            remote_info.ok_or(ResolutionFailure::LiveMemoryUnavailable)?;
         if machine != image.machine
             || timestamp != image.timestamp
             || size_of_image != image.size_of_image
         {
-            return None;
+            return Err(ResolutionFailure::ImageIdentityMismatch);
         }
     }
-    let rva = sample.instruction_pointer.checked_sub(module.base)?;
-    let rva = u32::try_from(rva).ok()?;
-    let offset = file_offset_for_rva(&image, rva)?;
-    let section = image.sections.iter().find(|section| {
-        let span = section.virtual_size.max(section.raw_size);
-        rva >= section.virtual_address && rva < section.virtual_address.saturating_add(span)
-    })?;
-    let delta = rva.checked_sub(section.virtual_address)?;
+    let rva = sample
+        .instruction_pointer
+        .checked_sub(module.base)
+        .ok_or(ResolutionFailure::AddressOutsideImage)?;
+    let rva = u32::try_from(rva).map_err(|_| ResolutionFailure::AddressOutsideImage)?;
+    let section = image
+        .sections
+        .iter()
+        .find(|section| {
+            let span = section.virtual_size.max(section.raw_size);
+            rva >= section.virtual_address && rva < section.virtual_address.saturating_add(span)
+        })
+        .ok_or(ResolutionFailure::AddressOutsideImage)?;
+    let delta = rva
+        .checked_sub(section.virtual_address)
+        .ok_or(ResolutionFailure::AddressOutsideImage)?;
+    if delta >= section.raw_size {
+        return Err(ResolutionFailure::UnbackedImageBytes);
+    }
     let available = (section.raw_size - delta).min(15) as usize;
-    let mut file = File::open(&module.image_path).ok()?;
-    file.seek(SeekFrom::Start(offset as u64)).ok()?;
+    let mut file =
+        File::open(&module.image_path).map_err(|_| ResolutionFailure::ImageReadFailed)?;
+    let offset = file_offset_for_rva(&image, rva).ok_or(ResolutionFailure::UnbackedImageBytes)?;
+    file.seek(SeekFrom::Start(offset as u64))
+        .map_err(|_| ResolutionFailure::ImageReadFailed)?;
     let mut bytes = vec![0u8; available];
-    file.read_exact(&mut bytes).ok()?;
-    Some(ResolvedCode {
+    file.read_exact(&mut bytes)
+        .map_err(|_| ResolutionFailure::ImageReadFailed)?;
+    Ok(ResolvedCode {
         bytes,
         source: "Matching PE image on disk",
         bitness: image.bitness,
@@ -673,6 +753,7 @@ mod tests {
         let module = ModuleRange {
             base: 0x1800_0000,
             size: 0x3000,
+            process_generation: Some(1),
             name: "controlled.exe".into(),
             image_path: "controlled.exe".into(),
             timestamp: Some(0x1234_5678),
@@ -691,6 +772,48 @@ mod tests {
             &module,
             0xDEAD_BEEF,
             0x8765_4321
+        ));
+    }
+
+    #[test]
+    fn module_mapping_must_match_process_generation_and_load_lifetime() {
+        let sample = Sample {
+            timestamp_raw: 35,
+            instruction_pointer: 0x1800_1010,
+            thread_id: 7,
+            process_id: 42,
+            process_generation: Some(2),
+            logical_processor: 0,
+            thread_generation: Some(1),
+        };
+        let module = ModuleRange {
+            base: 0x1800_0000,
+            size: 0x3000,
+            process_generation: Some(1),
+            name: "old.dll".into(),
+            image_path: "old.dll".into(),
+            timestamp: Some(1),
+            checksum: Some(1),
+            loaded_at_raw: Some(10),
+            unloaded_at_raw: Some(30),
+        };
+        assert!(!module_valid_for_sample(&sample, &module));
+
+        let reloaded = ModuleRange {
+            process_generation: Some(2),
+            name: "new.dll".into(),
+            image_path: "new.dll".into(),
+            loaded_at_raw: Some(31),
+            unloaded_at_raw: None,
+            ..module
+        };
+        assert!(module_valid_for_sample(&sample, &reloaded));
+        assert!(!module_valid_for_sample(
+            &Sample {
+                timestamp_raw: 30,
+                ..sample
+            },
+            &reloaded
         ));
     }
 }

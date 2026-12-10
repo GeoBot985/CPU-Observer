@@ -25,6 +25,10 @@ use std::{
 };
 
 const HISTORY_CAPACITY: usize = 100_000;
+const UI_QUEUE_CAPACITY: usize = 8_192;
+const PROCESS_NAME_CACHE_CAPACITY: usize = 100_000;
+const MODULE_RANGE_CACHE_CAPACITY: usize = 8_192;
+const CODE_CACHE_CAPACITY: usize = 32_768;
 
 struct Row {
     sequence: u64,
@@ -50,7 +54,7 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         return Err("--history must be between 50000 and 1000000".into());
     }
     let color = !args.iter().any(|arg| arg == "--no-color");
-    let (sender, receiver) = mpsc::sync_channel::<Sample>(8192);
+    let (sender, receiver) = mpsc::sync_channel::<Sample>(UI_QUEUE_CAPACITY);
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     if let Err(error) = execute!(stdout, EnterAlternateScreen) {
@@ -110,10 +114,21 @@ fn ui_loop(
     history_capacity: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut history = VecDeque::<Row>::with_capacity(history_capacity);
-    let mut process_names = HashMap::<u32, (String, Instant)>::new();
-    let mut module_ranges = HashMap::<u32, (Vec<resolver::ModuleRange>, Instant)>::new();
+    let mut process_names = HashMap::<(u32, u64), (String, Instant)>::new();
+    let mut module_ranges = HashMap::<(u32, u64), (Vec<resolver::ModuleRange>, Instant)>::new();
     let mut kernel_ranges = None::<(Vec<resolver::ModuleRange>, Instant)>;
-    let mut code_cache = HashMap::<(u32, u64), (Option<Decoded>, &'static str)>::new();
+    let mut code_cache = HashMap::<
+        (
+            u32,
+            Option<u64>,
+            u64,
+            Option<u64>,
+            Option<i64>,
+            Option<u32>,
+            Option<u32>,
+        ),
+        (Option<Decoded>, &'static str),
+    >::new();
     let mut controls = crate::ui_controls::UiState::new(initial_speed, initial_color);
     let mut received = 0u64;
     let mut displayed = 0u64;
@@ -163,20 +178,44 @@ fn ui_loop(
         for position in 0..selected {
             let index = position * batch_len / selected.max(1);
             let sample = batch[index.min(batch_len - 1)].clone();
-            let process = if let Some((cached, checked)) = process_names.get(&sample.process_id)
+            let process_identity = (
+                sample.process_id,
+                sample.process_generation.unwrap_or_default(),
+            );
+            let process = if sample.process_id == 0
+                || sample.process_generation.is_none()
+                || !sample.thread_generation.is_some_and(|generation| {
+                    capture::is_active_thread_lifetime(
+                        sample.thread_id,
+                        sample.process_id,
+                        generation,
+                    )
+                }) {
+                "Unknown".into()
+            } else if let Some((cached, checked)) = process_names.get(&process_identity)
                 && checked.elapsed() < Duration::from_secs(5)
             {
                 cached.clone()
             } else {
-                let refreshed = resolver::process_name(sample.process_id);
-                if process_names
-                    .get(&sample.process_id)
-                    .is_some_and(|(old, _)| old != &refreshed)
+                let refreshed = if sample.process_generation.is_some_and(|generation| {
+                    capture::is_active_process_generation(sample.process_id, generation)
+                }) && sample.thread_generation.is_some_and(|generation| {
+                    capture::is_active_thread_lifetime(
+                        sample.thread_id,
+                        sample.process_id,
+                        generation,
+                    )
+                }) {
+                    resolver::process_name(sample.process_id)
+                } else {
+                    "Unknown".into()
+                };
+                if process_names.len() >= PROCESS_NAME_CACHE_CAPACITY
+                    && !process_names.contains_key(&process_identity)
                 {
-                    code_cache.retain(|(pid, _), _| *pid != sample.process_id);
-                    module_ranges.remove(&sample.process_id);
+                    process_names.clear();
                 }
-                process_names.insert(sample.process_id, (refreshed.clone(), Instant::now()));
+                process_names.insert(process_identity, (refreshed.clone(), Instant::now()));
                 refreshed
             };
             if sample.instruction_pointer & (1u64 << 63) != 0 {
@@ -184,29 +223,23 @@ fn ui_loop(
             } else {
                 user_address_samples += 1;
             }
-            let module = resolve_module(
-                &mut module_ranges,
-                &mut kernel_ranges,
+            let module = resolve_module(&mut module_ranges, &mut kernel_ranges, &sample);
+            let key = (
                 sample.process_id,
+                sample.process_generation,
                 sample.instruction_pointer,
+                module.as_ref().map(|module| module.base),
+                module.as_ref().and_then(|module| module.loaded_at_raw),
+                module.as_ref().and_then(|module| module.timestamp),
+                module.as_ref().and_then(|module| module.checksum),
             );
-            let key = (sample.process_id, sample.instruction_pointer);
-            let code_modules: &[resolver::ModuleRange] =
-                if sample.instruction_pointer & (1u64 << 63) != 0 {
-                    kernel_ranges
-                        .as_ref()
-                        .map_or(&[][..], |(modules, _)| modules.as_slice())
-                } else {
-                    module_ranges
-                        .get(&sample.process_id)
-                        .map_or(&[][..], |(modules, _)| modules.as_slice())
-                };
+            let code_modules: &[resolver::ModuleRange] = module.as_slice();
             let (decoded, source) = if let Some(value) = code_cache.get(&key) {
                 (value.0.clone(), value.1)
             } else {
                 let resolved = resolver::resolve_instruction_bytes(&sample, code_modules);
                 let value = match resolved {
-                    Some(code) => (
+                    Ok(code) => (
                         decode::decode_bitness(
                             code.bitness,
                             sample.instruction_pointer,
@@ -214,9 +247,9 @@ fn ui_loop(
                         ),
                         code.source,
                     ),
-                    None => (None, "Unresolved"),
+                    Err(_) => (None, "Unresolved"),
                 };
-                if code_cache.len() >= 32768 {
+                if code_cache.len() >= CODE_CACHE_CAPACITY {
                     code_cache.clear();
                 }
                 code_cache.insert(key, value.clone());
@@ -237,7 +270,7 @@ fn ui_loop(
                 sequence: next_sequence,
                 sample,
                 process,
-                module,
+                module: module.map_or_else(|| "Unknown".into(), |module| module.name),
                 decoded,
                 source,
             });
@@ -259,8 +292,8 @@ fn ui_loop(
                 .saturating_mul(100)
                 .checked_div(address_total)
                 .unwrap_or(0);
-            let sampled_processes = process_names.keys().filter(|pid| **pid != 0).count();
-            let title = format!("CPU OBSERVER v0.1   {}   {} samples/s ETW   display {speed_label}/s   CPUs {}   sampled PIDs {sampled_processes}   kernel IPs {kernel_percent}% (address heuristic)   decoded {decoded_total}   shown {displayed}   skipped {skipped}   evicted {history_evicted}   queue drops {}   received {received}", if controls.frozen { "FROZEN" } else { "LIVE" }, observed_rate, std::thread::available_parallelism().map(usize::from).unwrap_or(1), capture::queue_overflow_count());
+            let sampled_processes = process_names.keys().filter(|(pid, _)| *pid != 0).count();
+            let title = format!("CPU OBSERVER v1.0.0   {}   {} samples/s ETW   display {speed_label}/s   CPUs {}   sampled PIDs {sampled_processes}   kernel IPs {kernel_percent}% (address heuristic)   decoded {decoded_total}   shown {displayed}   skipped {skipped}   evicted {history_evicted}   queue drops {}   received {received}", if controls.frozen { "FROZEN" } else { "LIVE" }, observed_rate, std::thread::available_parallelism().map(usize::from).unwrap_or(1), capture::queue_overflow_count());
             frame.render_widget(Paragraph::new(title).block(Block::default().borders(Borders::ALL).title("System-wide sampled profile")), areas[0]);
             let height = areas[1].height.saturating_sub(2) as usize;
             let end = if controls.frozen { history.len().saturating_sub(controls.selected_from_end) } else { history.len() };
@@ -325,45 +358,69 @@ fn layout_areas(area: Rect, details: bool) -> [Rect; 3] {
 }
 
 fn resolve_module(
-    cache: &mut HashMap<u32, (Vec<resolver::ModuleRange>, Instant)>,
+    cache: &mut HashMap<(u32, u64), (Vec<resolver::ModuleRange>, Instant)>,
     kernel_cache: &mut Option<(Vec<resolver::ModuleRange>, Instant)>,
-    pid: u32,
-    ip: u64,
-) -> String {
-    if ip & (1u64 << 63) != 0 {
+    sample: &Sample,
+) -> Option<resolver::ModuleRange> {
+    let is_kernel = sample.instruction_pointer & (1u64 << 63) != 0;
+    if !is_kernel && (sample.process_id == 0 || sample.process_generation.is_none()) {
+        return None;
+    }
+    let generation = sample.process_generation.unwrap_or_default();
+    let key = (sample.process_id, generation);
+    let modules_for_identity = || {
+        capture::loaded_images_snapshot()
+            .into_iter()
+            .filter(|image| {
+                image.process_id == sample.process_id
+                    && image.process_generation == sample.process_generation
+            })
+            .map(|image| resolver::ModuleRange {
+                base: image.base,
+                size: image.size,
+                process_generation: image.process_generation,
+                name: image.name,
+                image_path: resolver::normalize_kernel_image_path(&image.image_path),
+                timestamp: Some(image.timestamp),
+                checksum: Some(image.checksum),
+                loaded_at_raw: Some(image.loaded_at_raw),
+                unloaded_at_raw: image.unloaded_at_raw,
+            })
+            .collect::<Vec<_>>()
+    };
+    if is_kernel {
         if kernel_cache
             .as_ref()
             .is_none_or(|(_, checked)| checked.elapsed() >= Duration::from_secs(5))
         {
-            *kernel_cache = Some((resolver::kernel_modules(), Instant::now()));
+            *kernel_cache = Some((modules_for_identity(), Instant::now()));
         }
         return kernel_cache
             .as_ref()
             .and_then(|(modules, _)| {
-                modules.iter().find(|module| {
-                    module.size > 0
-                        && ip >= module.base
-                        && ip < module.base.saturating_add(module.size as u64)
-                })
+                modules
+                    .iter()
+                    .find(|module| resolver::module_valid_for_sample(sample, module))
             })
-            .map(|module| module.name.clone())
-            .unwrap_or_else(|| "Unknown kernel module".into());
+            .cloned();
     }
     let refresh = cache
-        .get(&pid)
+        .get(&key)
         .is_none_or(|(_, checked)| checked.elapsed() >= Duration::from_secs(5));
     if refresh {
-        cache.insert(pid, (resolver::process_modules(pid), Instant::now()));
+        if cache.len() >= MODULE_RANGE_CACHE_CAPACITY && !cache.contains_key(&key) {
+            cache.clear();
+        }
+        cache.insert(key, (modules_for_identity(), Instant::now()));
     }
     cache
-        .get(&pid)
+        .get(&key)
         .and_then(|(modules, _)| {
-            modules.iter().find(|module| {
-                ip >= module.base && ip < module.base.saturating_add(module.size as u64)
-            })
+            modules
+                .iter()
+                .find(|module| resolver::module_valid_for_sample(sample, module))
         })
-        .map(|module| module.name.clone())
-        .unwrap_or_else(|| "Unknown".into())
+        .cloned()
 }
 
 #[cfg(test)]

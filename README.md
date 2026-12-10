@@ -1,37 +1,61 @@
-# CPU Observer v0.1
+# CPU Observer 1.0.0
 
-CPU Observer is a Windows 11 x64 terminal application for observing genuine ETW sampled CPU instruction pointers. Samples are statistical observations, not a complete instruction trace. It does not emulate execution or create synthetic samples.
+CPU Observer is a standalone Windows x64 terminal program for observing sampled CPU instruction pointers across the system. It uses Windows Event Tracing for Windows (ETW) `SampledProfile` events, then resolves and decodes instruction bytes when their source can be verified. A deterministic explanation accompanies supported decoded instructions.
 
-## Build
+The project was created as a small educational tool for seeing how machine instructions, processes, modules, and operating-system activity appear in statistical CPU samples. It is not a debugger or profiler for a single selected process. It does **not** capture every instruction executed by the processor: ETW periodically samples execution, so short-lived instructions and events between samples are not represented.
 
-    cargo build --target x86_64-pc-windows-msvc --release
+## What it shows
 
-Both shipped applications request standard Windows administrator elevation through an embedded manifest. The capture path explicitly enables and verifies SeSystemProfilePrivilege when the right is available. No Windows security policy is changed.
+- System-wide samples from logical processors, including user and kernel instruction addresses when Windows makes them available.
+- Process and module attribution using timestamped ETW process/thread/image lifecycle records. Unmatched identities and unresolved instructions are shown as `Unknown` or unresolved instead of guessed.
+- x86/x64 instruction decoding and concise semantic explanations for supported operations. Decoding mode is selected from PE image metadata where available, including supported WOW64 images.
+- A live terminal display with bounded sample history, freeze/resume, history navigation, display-speed controls, address/module/byte detail toggles, and clean quit controls.
 
-## Run
+User-mode instruction bytes are read from process memory where accessible, then from an executable image only when its PE identity matches captured ETW metadata. Kernel decoding uses matching image metadata when available. The read is performed after the sample, so it cannot prove that the bytes were unchanged at the instant of sampling.
 
-    .\target\x86_64-pc-windows-msvc\release\cpuobserver.exe
-    .\target\x86_64-pc-windows-msvc\release\cpuobserver.exe --diagnostics
-    .\target\x86_64-pc-windows-msvc\release\cpuobserver.exe --headless --duration 60 --stats-json
+## Architecture
 
-Headless mode uses the same ETW session as the terminal and writes aggregate results to evidence/cpu01-last-run.json. It does not save sampled instruction streams. --version prints the build identifier.
+The Rust application uses a native ETW system logger for sampled-profile and process, thread, and image lifecycle events. Capture feeds a bounded channel. Timestamped lifecycle tracking protects process and thread identity against PID/TID reuse; bounded module mappings and decode caches limit retained state. The terminal UI is built with Ratatui and Crossterm. `iced-x86` decodes x86-family instructions, while a separate Rust module formats deterministic explanations from decoded instruction identifiers and operands. There is no network service, custom kernel driver, emulation, or generated production sample stream.
 
-Display speed is independent of sampling speed. Use `--speed educational`, `very-slow`, `slow`, `normal`, `fast`, `very-fast`, or `maximum`; maximum displays each sample that reaches the terminal history.
+## Requirements and use
 
-The diagnostic probe uses the same shared ETW capture module:
+- Windows 11 x64.
+- Administrator elevation and the Windows `SeSystemProfilePrivilege` for system-wide ETW capture. Windows displays its normal UAC prompt.
+- No Rust installation, Cargo, or network connection is needed to run the release executable.
 
-    .\target\x86_64-pc-windows-msvc\release\etw_probe.exe
+Extract `cpuobserver-v1.0.0-windows-x64.zip` and run `cpuobserver.exe` in a Windows terminal. Press `H` for the in-app control summary. `Q`, `Esc`, or Ctrl+C exits; `Space` freezes/resumes the display while capture continues. The release archive contains the executable, this README, the MIT license, and third-party notices.
 
-A controlled workload helper creates one CPU-pinned worker per logical processor. For a production attribution check, start that helper before running the observer:
+For development, install the x64 MSVC Rust toolchain and build with:
 
-    $workload = Start-Process -PassThru -RedirectStandardOutput ".\evidence\cpu01-workload.log" -FilePath ".\target\x86_64-pc-windows-msvc\release\cpuobserver_workload.exe" -ArgumentList "70"; $observer = Start-Process -Verb RunAs -Wait -PassThru -FilePath (Resolve-Path ".\target\x86_64-pc-windows-msvc\release\cpuobserver.exe").Path -ArgumentList "--headless --duration 60 --stats-json"; $workload.WaitForExit(); Get-Content ".\evidence\cpu01-workload.log"; Get-Content ".\evidence\cpu01-last-run.json"
+```powershell
+cargo build --workspace --release --target x86_64-pc-windows-msvc
+```
 
-The observer may display the standard UAC prompt. The workload does not request elevation. The workload log identifies the known instruction-sequence address; the report includes decoded sample counts grouped by process and module. Run `cpuobserver_workload.exe --version` to check its embedded build identifier without starting a workload.
+Useful commands include `cpuobserver.exe --version`, `cpuobserver.exe --diagnostics`, and `cpuobserver.exe --headless --duration 60 --stats-json`. Headless mode uses the same ETW capture path and prints aggregate results; it does not save the sampled instruction stream.
 
-## Milestones and limitations
+## Performance and memory
 
-See docs/MILESTONES.md, docs/ARCHITECTURE.md, and docs/LIMITATIONS.md. Native feasibility evidence from the physical machine was supplied by the project owner and is identified as such.
+The interface history defaults to 100,000 rows (configurable from 50,000 to 1,000,000). Its live queue holds 8,192 samples; the headless queue holds 262,144. Process/thread identity sets cap at 100,000/500,000 IDs, lifecycle histories and unmatched end records at 100,000/500,000, image mappings and late-identity records at 100,000/262,144, and UI module/decode caches at 8,192/32,768 entries. Caches clear at their limit or stop accepting new records; ETW/UI queue overflow and dropped identity records are counted. Samples may be dropped or remain unknown under pressure, so a full queue never implies a complete trace.
 
-## Release archive
+In the CPU-07 matched 60-second capture on a 16-logical-processor Ryzen 9 8945HS, the observer used 1.03 CPU-seconds (about 0.11% of total machine capacity), with peak working set 69,857,280 bytes and peak private bytes 74,113,024 bytes. The machine was saturated by the controlled workload. This is prior-candidate evidence, not a measurement of the final v1.0.0 release; see `evidence/cpu07-matched-performance.json` and the CPU-08 acceptance report for the current release status.
 
-The Windows x64 v0.1 archive is `dist/cpuobserver-v0.1.0-windows-x64.zip`. It contains the application, diagnostic probe, controlled workload helper, source manifest, lockfile, README, specification, validation status documents, and dependency notice/licence texts. SHA-256 digests for the archive and executables are recorded in `evidence/cpu06-release.json`. The archive's production executables embed the standard `requireAdministrator` manifest. Consult the milestone report for requirements that remain partial or untested; packaging does not imply those checks passed.
+## Known limitations
+
+- Sampling is statistical, not a complete or lossless instruction trace.
+- Instruction resolution can fail for inaccessible, dynamically generated, modified, unmapped, or identity-ambiguous code. Unsupported instructions may be shown with decoded assembly and a fallback explanation; undecodable bytes are never presented as a decoded instruction.
+- WOW64 mode selection is implemented from PE metadata, but coverage is incomplete and depends on available process and module identity evidence.
+- User/kernel classification is an instruction-address heuristic. Kernel module and image availability varies by Windows permissions and image matching.
+- CPU-07 native runs disagree materially on attribution/decoding coverage (94.82% decoded in one 20-second controlled run; 10.48% in a separate saturated 60-second matched run, where 801,108 of 915,415 samples lacked process identity). They used different build identifiers and are not directly comparable. CPU-08 records this as unresolved until reproduced with one current build and equivalent populations.
+- The repository's existing native terminal screenshot is from an earlier validation build. See `evidence/cpu04-live-ui-owner.png`; it is representative of the interface, not a v1.0.0 acceptance screenshot.
+
+See [docs/LIMITATIONS.md](docs/LIMITATIONS.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and [docs/RELEASE_ACCEPTANCE.md](docs/RELEASE_ACCEPTANCE.md) for implementation notes and evidence status. SHA-256 hashes for the release files are in `SHA256SUMS.txt` alongside the executable.
+
+## Representative terminal view
+
+This is an owner-supplied native capture from the earlier CPU-04 validation build. The current release acceptance report identifies the final-build screenshot as incomplete.
+
+![CPU Observer live terminal, earlier validation build](evidence/cpu04-live-ui-owner.png)
+
+## License
+
+CPU Observer is licensed under MIT. Third-party dependency license texts and notices are included in `THIRD_PARTY_NOTICES.txt`.

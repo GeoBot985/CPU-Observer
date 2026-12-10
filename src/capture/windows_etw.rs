@@ -22,6 +22,9 @@ use windows_sys::{
 };
 
 const SESSION_PREFIX: &str = "CPU Observer ETW Session";
+const SAMPLE_IDENTITY_CAPACITY: usize = 262_144;
+const PROCESS_ID_CAPACITY: usize = 100_000;
+const THREAD_ID_CAPACITY: usize = 500_000;
 const ERROR_ACCESS_DENIED: u32 = 5;
 const ERROR_PRIVILEGE_NOT_HELD: u32 = 1314;
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
@@ -43,8 +46,19 @@ static PROCESS_IDS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashS
     std::sync::OnceLock::new();
 static THREAD_IDS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u32>>> =
     std::sync::OnceLock::new();
-static THREAD_TO_PROCESS: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<u32, u32>>,
+static PROCESS_ID_DROPS: AtomicU64 = AtomicU64::new(0);
+static THREAD_ID_DROPS: AtomicU64 = AtomicU64::new(0);
+static LIFECYCLE: std::sync::OnceLock<std::sync::Mutex<crate::lifecycle::LifecycleTracker>> =
+    std::sync::OnceLock::new();
+#[derive(Clone, Copy)]
+struct SampleIdentity {
+    process_id: u32,
+    process_generation: Option<u64>,
+    thread_generation: Option<u64>,
+}
+type SampleIdentityKey = (i64, u32);
+static SAMPLE_IDENTITIES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<SampleIdentityKey, SampleIdentity>>,
 > = std::sync::OnceLock::new();
 static SAMPLE_SENDER: std::sync::OnceLock<std::sync::Mutex<Option<SyncSender<Sample>>>> =
     std::sync::OnceLock::new();
@@ -60,12 +74,15 @@ pub struct Sample {
     pub instruction_pointer: u64,
     pub thread_id: u32,
     pub process_id: u32,
+    pub process_generation: Option<u64>,
     pub logical_processor: u16,
+    pub thread_generation: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
 pub struct LoadedImageMapping {
     pub process_id: u32,
+    pub process_generation: Option<u64>,
     pub base: u64,
     pub size: u32,
     pub name: String,
@@ -102,6 +119,12 @@ pub struct CaptureStats {
     pub session_shutdown_return: u32,
     pub capture_queue_overflow: u64,
     pub image_mapping_events_dropped: u64,
+    pub process_lifecycle_records_dropped: u64,
+    pub thread_lifecycle_records_dropped: u64,
+    pub distinct_process_ids_dropped: u64,
+    pub distinct_thread_ids_dropped: u64,
+    pub retained_cache_counts: serde_json::Value,
+    pub retention_limits: serde_json::Value,
     pub notes: Vec<&'static str>,
     pub events_by_processor: Vec<u64>,
 }
@@ -169,7 +192,6 @@ pub fn run_with_samples(
 
 fn run_inner(duration: Duration) -> Result<CaptureStats, String> {
     reset_stats();
-    refresh_thread_mapping();
     if STOP_REQUESTED.load(Ordering::Relaxed) {
         return Err("capture cancelled before ETW session creation".into());
     }
@@ -219,12 +241,7 @@ fn run_inner(duration: Duration) -> Result<CaptureStats, String> {
         })?;
 
     let started = Instant::now();
-    let mut last_thread_refresh = Instant::now();
     while started.elapsed() < duration && !STOP_REQUESTED.load(Ordering::Relaxed) {
-        if last_thread_refresh.elapsed() >= Duration::from_millis(500) {
-            refresh_thread_mapping();
-            last_thread_refresh = Instant::now();
-        }
         thread::sleep(Duration::from_millis(100));
     }
     RUNNING.store(false, Ordering::Relaxed);
@@ -259,11 +276,97 @@ pub fn queue_overflow_count() -> u64 {
 }
 
 pub fn loaded_images_snapshot() -> Vec<LoadedImageMapping> {
-    IMAGE_MAPPINGS
+    let mut images = IMAGE_MAPPINGS
         .get_or_init(Default::default)
         .lock()
         .map(|images| images.clone())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    for image in &mut images {
+        image.process_generation = if image.process_id == 0 {
+            None
+        } else {
+            process_generation_at(image.process_id, image.loaded_at_raw)
+        };
+    }
+    images
+}
+
+pub fn refresh_sample_identity(sample: &mut Sample) {
+    let late_identity = SAMPLE_IDENTITIES
+        .get()
+        .and_then(|identities| identities.lock().ok())
+        .and_then(|identities| {
+            identities
+                .get(&(sample.timestamp_raw, sample.thread_id))
+                .copied()
+        });
+    let identity = late_identity.or_else(|| {
+        LIFECYCLE
+            .get()
+            .and_then(|tracker| tracker.lock().ok())
+            .and_then(|tracker| tracker.identity_at(sample.thread_id, sample.timestamp_raw))
+            .map(|(process_id, process_generation)| SampleIdentity {
+                process_id,
+                process_generation: Some(process_generation),
+                thread_generation: LIFECYCLE
+                    .get()
+                    .and_then(|tracker| tracker.lock().ok())
+                    .and_then(|tracker| {
+                        tracker.thread_generation_at(
+                            sample.thread_id,
+                            process_id,
+                            sample.timestamp_raw,
+                        )
+                    }),
+            })
+    });
+    if let Some(identity) = identity {
+        sample.process_id = identity.process_id;
+        sample.process_generation = identity.process_generation;
+        sample.thread_generation = identity.thread_generation;
+    }
+}
+
+pub fn process_generation_at(pid: u32, timestamp: i64) -> Option<u64> {
+    LIFECYCLE
+        .get()?
+        .lock()
+        .ok()?
+        .process_generation_at(pid, timestamp)
+}
+
+pub fn is_active_process_generation(pid: u32, generation: u64) -> bool {
+    LIFECYCLE
+        .get()
+        .and_then(|tracker| tracker.lock().ok())
+        .is_some_and(|tracker| tracker.is_active_generation(pid, generation))
+}
+
+pub fn is_active_thread_lifetime(tid: u32, pid: u32, generation: u64) -> bool {
+    LIFECYCLE
+        .get()
+        .and_then(|tracker| tracker.lock().ok())
+        .is_some_and(|tracker| tracker.is_active_thread_lifetime(tid, pid, generation))
+}
+
+pub fn is_active_image_mapping(
+    pid: u32,
+    generation: u64,
+    base: u64,
+    loaded_at: Option<i64>,
+) -> bool {
+    IMAGE_MAPPINGS
+        .get()
+        .and_then(|images| images.lock().ok())
+        .is_some_and(|images| {
+            images.iter().any(|image| {
+                image.process_id == pid
+                    && image.process_generation == Some(generation)
+                    && image.base == base
+                    && loaded_at.is_none_or(|loaded_at| image.loaded_at_raw == loaded_at)
+                    && image.unloaded_at_raw.is_none()
+            })
+        })
 }
 
 unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
@@ -272,6 +375,16 @@ unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
     }
     let event = unsafe { &*event };
     let header = &event.EventHeader;
+    if guid_equal(&header.ProviderId, &process_guid()) {
+        handle_process_event(event);
+        NON_PROFILE_EVENTS.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    if guid_equal(&header.ProviderId, &thread_guid()) {
+        handle_thread_event(event);
+        NON_PROFILE_EVENTS.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
     if guid_equal(&header.ProviderId, &image_load_guid()) {
         handle_image_event(event);
         NON_PROFILE_EVENTS.fetch_add(1, Ordering::Relaxed);
@@ -293,7 +406,14 @@ unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
     // The sampled TID in the payload is authoritative; the event header may identify
     // the kernel event writer, so PID attribution requires a later TID map.
     let sample_tid = if tid != 0 { tid } else { header.ThreadId };
-    let pid = sample_process_id(sample_tid).unwrap_or(0);
+    let identity = LIFECYCLE
+        .get_or_init(Default::default)
+        .lock()
+        .ok()
+        .and_then(|tracker| tracker.identity_at(sample_tid, header.TimeStamp));
+    let (pid, process_generation) = identity
+        .map(|(pid, generation)| (pid, Some(generation)))
+        .unwrap_or((0, None));
     let cpu = unsafe { event.BufferContext.Anonymous.Anonymous.ProcessorNumber };
     let canonical_ip = if ip == 0 {
         // On some schemas the pointer-sized address is 32-bit; accept that representation.
@@ -309,19 +429,21 @@ unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
         counter.fetch_add(1, Ordering::Relaxed);
     }
     if pid != 0 {
-        PROCESS_IDS
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap()
-            .insert(pid);
+        insert_capped_id(
+            &mut PROCESS_IDS.get_or_init(Default::default).lock().unwrap(),
+            pid,
+            PROCESS_ID_CAPACITY,
+            &PROCESS_ID_DROPS,
+        );
     } else {
         UNKNOWN_PID_SAMPLES.fetch_add(1, Ordering::Relaxed);
     }
-    THREAD_IDS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap()
-        .insert(sample_tid);
+    insert_capped_id(
+        &mut THREAD_IDS.get_or_init(Default::default).lock().unwrap(),
+        sample_tid,
+        THREAD_ID_CAPACITY,
+        &THREAD_ID_DROPS,
+    );
     if canonical_ip & (1u64 << 63) != 0 {
         KERNEL_SAMPLES.fetch_add(1, Ordering::Relaxed);
     } else {
@@ -332,8 +454,30 @@ unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
         instruction_pointer: canonical_ip,
         thread_id: sample_tid,
         process_id: pid,
+        process_generation,
         logical_processor: cpu as u16,
+        thread_generation: LIFECYCLE
+            .get()
+            .and_then(|tracker| tracker.lock().ok())
+            .and_then(|tracker| tracker.thread_generation_at(sample_tid, pid, header.TimeStamp)),
     };
+    if sample.process_id == 0 {
+        let mut identities = SAMPLE_IDENTITIES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap();
+        if identities.len() >= SAMPLE_IDENTITY_CAPACITY {
+            identities.clear();
+        }
+        identities.insert(
+            (sample.timestamp_raw, sample.thread_id),
+            SampleIdentity {
+                process_id: sample.process_id,
+                process_generation: sample.process_generation,
+                thread_generation: sample.thread_generation,
+            },
+        );
+    }
     if let Some(sender) = SAMPLE_SENDER
         .get()
         .and_then(|lock| lock.lock().ok()?.clone())
@@ -342,6 +486,137 @@ unsafe extern "system" fn on_event(event: *mut EVENT_RECORD) {
         QUEUE_DROPS.fetch_add(1, Ordering::Relaxed);
     }
     SAMPLES.fetch_add(1, Ordering::Relaxed);
+}
+
+fn event_pointer_size(event: &EVENT_RECORD) -> usize {
+    let flags = u32::from(event.EventHeader.Flags);
+    if flags & windows_sys::Win32::System::Diagnostics::Etw::EVENT_HEADER_FLAG_32_BIT_HEADER != 0 {
+        4
+    } else if flags & windows_sys::Win32::System::Diagnostics::Etw::EVENT_HEADER_FLAG_64_BIT_HEADER
+        != 0
+    {
+        8
+    } else {
+        size_of::<usize>()
+    }
+}
+
+fn insert_capped_id(
+    ids: &mut std::collections::HashSet<u32>,
+    id: u32,
+    capacity: usize,
+    drops: &AtomicU64,
+) {
+    if ids.contains(&id) {
+        return;
+    }
+    if ids.len() < capacity {
+        ids.insert(id);
+    } else {
+        drops.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn handle_process_event(event: &EVENT_RECORD) {
+    let opcode = event.EventHeader.EventDescriptor.Opcode;
+    if !matches!(opcode, 1 | 2 | 3 | 4 | 39) || event.UserData.is_null() {
+        return;
+    }
+    let payload = unsafe {
+        std::slice::from_raw_parts(event.UserData.cast::<u8>(), event.UserDataLength as usize)
+    };
+    let pointer_size = event_pointer_size(event);
+    let Some((kernel_key, pid)) = parse_process_lifecycle(payload, pointer_size) else {
+        return;
+    };
+    let mut lifecycle = LIFECYCLE.get_or_init(Default::default).lock().unwrap();
+    match opcode {
+        1 | 3 => {
+            if lifecycle
+                .process_start(pid, kernel_key, event.EventHeader.TimeStamp)
+                .is_some()
+            {
+                if let Some(generation) =
+                    lifecycle.ended_generation_at(pid, event.EventHeader.TimeStamp)
+                {
+                    close_images_for_process(pid, Some(generation), event.EventHeader.TimeStamp);
+                } else {
+                    close_images_for_process(pid, None, event.EventHeader.TimeStamp);
+                }
+            }
+        }
+        2 | 4 | 39 => {
+            if let Some(generation) = lifecycle.process_end(pid, event.EventHeader.TimeStamp) {
+                close_images_for_process(pid, Some(generation), event.EventHeader.TimeStamp);
+            } else {
+                close_images_for_process(pid, None, event.EventHeader.TimeStamp);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_thread_event(event: &EVENT_RECORD) {
+    let opcode = event.EventHeader.EventDescriptor.Opcode;
+    if !matches!(opcode, 1..=4) || event.UserData.is_null() {
+        return;
+    }
+    let payload = unsafe {
+        std::slice::from_raw_parts(event.UserData.cast::<u8>(), event.UserDataLength as usize)
+    };
+    let Some((pid, tid)) = parse_thread_lifecycle(payload) else {
+        return;
+    };
+    let mut lifecycle = LIFECYCLE.get_or_init(Default::default).lock().unwrap();
+    match opcode {
+        1 | 3 => lifecycle.thread_start(tid, pid, event.EventHeader.TimeStamp),
+        2 | 4 => lifecycle.thread_end(tid, pid, event.EventHeader.TimeStamp),
+        _ => {}
+    }
+}
+
+fn parse_process_lifecycle(payload: &[u8], pointer_size: usize) -> Option<(u64, u32)> {
+    if pointer_size != 4 && pointer_size != 8 {
+        return None;
+    }
+    let mut offset = 0;
+    let key = read_pointer(payload, &mut offset, pointer_size)?;
+    let pid = read_u32(payload, &mut offset)?;
+    (pid != 0).then_some((key, pid))
+}
+
+fn parse_thread_lifecycle(payload: &[u8]) -> Option<(u32, u32)> {
+    let mut offset = 0;
+    let pid = read_u32(payload, &mut offset)?;
+    let tid = read_u32(payload, &mut offset)?;
+    (pid != 0 && tid != 0).then_some((pid, tid))
+}
+
+fn close_images_for_process(pid: u32, generation: Option<u64>, timestamp: i64) {
+    let Some(images) = IMAGE_MAPPINGS.get() else {
+        return;
+    };
+    if let Ok(mut images) = images.lock() {
+        for image in images.iter_mut().filter(|image| {
+            image.process_id == pid
+                && (generation.is_none_or(|generation| {
+                    image.process_generation.is_none()
+                        || image.process_generation == Some(generation)
+                }))
+                && image.loaded_at_raw <= timestamp
+                && image.unloaded_at_raw.is_none()
+        }) {
+            image.unloaded_at_raw = Some(timestamp);
+        }
+    }
+}
+
+fn process_guid() -> GUID {
+    GUID::from_u128(0x3d6fa8d0_fe05_11d0_9dda_00c04fd7ba7c)
+}
+
+fn thread_guid() -> GUID {
+    GUID::from_u128(0x3d6fa8d1_fe05_11d0_9dda_00c04fd7ba7c)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -413,19 +688,7 @@ fn read_u32(payload: &[u8], offset: &mut usize) -> Option<u32> {
 }
 
 fn handle_image_event(event: &EVENT_RECORD) {
-    let flags = u32::from(event.EventHeader.Flags);
-    let pointer_size = if flags
-        & windows_sys::Win32::System::Diagnostics::Etw::EVENT_HEADER_FLAG_32_BIT_HEADER
-        != 0
-    {
-        4
-    } else if flags & windows_sys::Win32::System::Diagnostics::Etw::EVENT_HEADER_FLAG_64_BIT_HEADER
-        != 0
-    {
-        8
-    } else {
-        size_of::<usize>()
-    };
+    let pointer_size = event_pointer_size(event);
     if event.UserData.is_null() {
         return;
     }
@@ -434,6 +697,11 @@ fn handle_image_event(event: &EVENT_RECORD) {
     };
     let Some(parsed) = parse_image_event(payload, pointer_size) else {
         return;
+    };
+    let generation = if parsed.process_id == 0 {
+        None
+    } else {
+        process_generation_at(parsed.process_id, event.EventHeader.TimeStamp)
     };
     let images = IMAGE_MAPPINGS.get_or_init(Default::default);
     let Ok(mut images) = images.lock() else {
@@ -444,6 +712,10 @@ fn handle_image_event(event: &EVENT_RECORD) {
             if let Some(image) = images.iter_mut().rev().find(|image| {
                 image.process_id == parsed.process_id
                     && image.base == parsed.base
+                    && image.loaded_at_raw <= event.EventHeader.TimeStamp
+                    && (generation.is_none()
+                        || image.process_generation.is_none()
+                        || image.process_generation == generation)
                     && image.unloaded_at_raw.is_none()
             }) {
                 image.unloaded_at_raw = Some(event.EventHeader.TimeStamp);
@@ -461,6 +733,7 @@ fn handle_image_event(event: &EVENT_RECORD) {
                 .unwrap_or_else(|| (parsed.path.clone(), parsed.path));
             images.push(LoadedImageMapping {
                 process_id: parsed.process_id,
+                process_generation: generation,
                 base: parsed.base,
                 size: parsed.size,
                 name,
@@ -593,6 +866,30 @@ fn collect_stats(
         .collect();
     let distinct_cpus = histogram.iter().filter(|&&count| count > 0).count();
     let last_ip = LAST_IP.load(Ordering::Relaxed);
+    let (process_lifecycle_records_dropped, thread_lifecycle_records_dropped) = LIFECYCLE
+        .get()
+        .and_then(|tracker| tracker.lock().ok())
+        .map_or((0, 0), |tracker| tracker.lifetime_drops());
+    let lifecycle_counts = LIFECYCLE
+        .get()
+        .and_then(|tracker| tracker.lock().ok())
+        .map_or((0, 0, 0, 0), |tracker| tracker.record_counts());
+    let process_ids = PROCESS_IDS
+        .get()
+        .and_then(|ids| ids.lock().ok())
+        .map_or(0, |ids| ids.len());
+    let thread_ids = THREAD_IDS
+        .get()
+        .and_then(|ids| ids.lock().ok())
+        .map_or(0, |ids| ids.len());
+    let sample_identity_records = SAMPLE_IDENTITIES
+        .get()
+        .and_then(|ids| ids.lock().ok())
+        .map_or(0, |ids| ids.len());
+    let image_mapping_records = IMAGE_MAPPINGS
+        .get()
+        .and_then(|images| images.lock().ok())
+        .map_or(0, |images| images.len());
     CaptureStats {
         build_id: env!("ETW_PROBE_BUILD_ID"),
         privilege_diagnostics,
@@ -634,9 +931,36 @@ fn collect_stats(
         session_shutdown_return: stop_return,
         capture_queue_overflow: QUEUE_DROPS.load(Ordering::Relaxed),
         image_mapping_events_dropped: IMAGE_MAPPING_DROPS.load(Ordering::Relaxed),
+        process_lifecycle_records_dropped,
+        thread_lifecycle_records_dropped,
+        distinct_process_ids_dropped: PROCESS_ID_DROPS.load(Ordering::Relaxed),
+        distinct_thread_ids_dropped: THREAD_ID_DROPS.load(Ordering::Relaxed),
+        retained_cache_counts: serde_json::json!({
+            "distinct_process_ids": process_ids,
+            "distinct_thread_ids": thread_ids,
+            "distinct_process_id_drops": PROCESS_ID_DROPS.load(Ordering::Relaxed),
+            "distinct_thread_id_drops": THREAD_ID_DROPS.load(Ordering::Relaxed),
+            "process_lifetimes": lifecycle_counts.0,
+            "thread_lifetimes": lifecycle_counts.1,
+            "pending_process_ends": lifecycle_counts.2,
+            "pending_thread_ends": lifecycle_counts.3,
+            "late_sample_identities": sample_identity_records,
+            "image_mappings": image_mapping_records
+        }),
+        retention_limits: serde_json::json!({
+            "distinct_process_ids": PROCESS_ID_CAPACITY,
+            "distinct_thread_ids": THREAD_ID_CAPACITY,
+            "process_lifetimes": crate::lifecycle::PROCESS_LIFETIME_CAPACITY,
+            "thread_lifetimes": crate::lifecycle::THREAD_LIFETIME_CAPACITY,
+            "pending_process_ends": crate::lifecycle::PENDING_PROCESS_END_CAPACITY,
+            "pending_thread_ends": crate::lifecycle::PENDING_THREAD_END_CAPACITY,
+            "late_sample_identities": SAMPLE_IDENTITY_CAPACITY,
+            "image_mappings": IMAGE_MAPPING_CAPACITY
+        }),
         notes: vec![
             "Production capture is real ETW sampled-profile data; samples are not a complete instruction trace.",
-            "PID attribution uses periodic system thread snapshots plus live thread queries; unknown PIDs are reported as 0 and lifecycle rundown is not decoded.",
+            "PID/TID attribution uses timestamped ETW process/thread lifecycle intervals; unmatched identities remain 0 and lifecycle history is capacity bounded.",
+            "Identity and image caches have fixed capacities; cache limit counters indicate when distinct IDs or lifecycle records could not be retained.",
             "Per-CPU histogram reports sampled CPUs; controlled affinity coverage depends on the workload used for this run.",
             "User/kernel classification is an address-range heuristic and is reported as such.",
         ],
@@ -659,6 +983,8 @@ fn reset_stats() {
         value.store(0, Ordering::Relaxed);
     }
     QUEUE_DROPS.store(0, Ordering::Relaxed);
+    PROCESS_ID_DROPS.store(0, Ordering::Relaxed);
+    THREAD_ID_DROPS.store(0, Ordering::Relaxed);
     for counter in &PER_CPU {
         counter.store(0, Ordering::Relaxed);
     }
@@ -672,7 +998,12 @@ fn reset_stats() {
         .lock()
         .unwrap()
         .clear();
-    THREAD_TO_PROCESS
+    LIFECYCLE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .reset();
+    SAMPLE_IDENTITIES
         .get_or_init(Default::default)
         .lock()
         .unwrap()
@@ -683,64 +1014,6 @@ fn reset_stats() {
         .unwrap()
         .clear();
     IMAGE_MAPPING_DROPS.store(0, Ordering::Relaxed);
-}
-
-fn sample_process_id(tid: u32) -> Option<u32> {
-    if let Some(pid) = THREAD_TO_PROCESS
-        .get()
-        .and_then(|map| map.lock().ok()?.get(&tid).copied())
-    {
-        return Some(pid);
-    }
-    use windows_sys::Win32::System::Threading::{
-        GetProcessIdOfThread, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
-    };
-    let thread = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, tid) };
-    if thread.is_null() {
-        return None;
-    }
-    let pid = unsafe { GetProcessIdOfThread(thread) };
-    unsafe {
-        windows_sys::Win32::Foundation::CloseHandle(thread);
-    }
-    if pid == 0 {
-        return None;
-    }
-    THREAD_TO_PROCESS
-        .get_or_init(Default::default)
-        .lock()
-        .ok()?
-        .insert(tid, pid);
-    Some(pid)
-}
-
-fn refresh_thread_mapping() {
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
-    };
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-    if snapshot == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE || snapshot.is_null() {
-        return;
-    }
-    let mut fresh = std::collections::HashMap::new();
-    let mut entry = THREADENTRY32 {
-        dwSize: size_of::<THREADENTRY32>() as u32,
-        ..Default::default()
-    };
-    let mut ok = unsafe { Thread32First(snapshot, &mut entry) };
-    while ok != 0 {
-        if entry.th32ThreadID != 0 && entry.th32OwnerProcessID != 0 {
-            fresh.insert(entry.th32ThreadID, entry.th32OwnerProcessID);
-        }
-        ok = unsafe { Thread32Next(snapshot, &mut entry) };
-    }
-    unsafe { windows_sys::Win32::Foundation::CloseHandle(snapshot) };
-    let mut map = THREAD_TO_PROCESS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap();
-    map.clear();
-    map.extend(fresh);
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -992,6 +1265,18 @@ mod native_layout_tests {
     }
 
     #[test]
+    fn distinct_identity_sets_stop_growing_at_their_limits() {
+        let mut ids = std::collections::HashSet::new();
+        let drops = AtomicU64::new(0);
+        insert_capped_id(&mut ids, 1, 2, &drops);
+        insert_capped_id(&mut ids, 1, 2, &drops);
+        insert_capped_id(&mut ids, 2, 2, &drops);
+        insert_capped_id(&mut ids, 3, 2, &drops);
+        assert_eq!(ids.len(), 2);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn etw_session_uses_custom_system_logger_configuration_and_default_interval() {
         let guid1 = unique_session_guid().unwrap();
         let guid2 = unique_session_guid().unwrap();
@@ -1083,5 +1368,25 @@ mod native_layout_tests {
     fn image_load_event_parser_rejects_invalid_pointer_width_and_truncated_payload() {
         assert!(parse_image_event(&[], 2).is_none());
         assert!(parse_image_event(&[0; 24], 8).is_none());
+    }
+
+    #[test]
+    fn process_and_thread_lifecycle_parsers_respect_pointer_width_and_payload_fields() {
+        for pointer_size in [4, 8] {
+            let mut process = Vec::new();
+            append_pointer(&mut process, pointer_size, 0xDEAD_BEEF);
+            process.extend_from_slice(&4242u32.to_le_bytes());
+            assert_eq!(
+                parse_process_lifecycle(&process, pointer_size),
+                Some((0xDEAD_BEEF, 4242))
+            );
+            assert!(parse_process_lifecycle(&process[..process.len() - 1], pointer_size).is_none());
+        }
+        assert_eq!(
+            parse_thread_lifecycle(&[0x92, 0x10, 0, 0, 0x34, 0x12, 0, 0]),
+            Some((4242, 4660))
+        );
+        assert!(parse_thread_lifecycle(&[0; 7]).is_none());
+        assert!(parse_process_lifecycle(&[0; 12], 2).is_none());
     }
 }

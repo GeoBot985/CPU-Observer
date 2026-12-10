@@ -1,0 +1,9 @@
+{
+  "start": "2026-12-05T13:15:28.4291318+02:00",
+  "observer_pid": 18392,
+  "workload_pid": 16728,
+  "observer_start": "2026-12-05T13:15:28.4291318+02:00",
+  "workload_start": "2026-12-05T13:15:24.6531675+02:00",
+  "duration_seconds": 3600,
+  "build_id": "see cargo binary --version"
+}

@@ -1,0 +1,19 @@
+{
+  "tested_build": "11908-1796469294447803000-0.1.0",
+  "observer_exit": 0,
+  "workload_exit": 0,
+  "duration": 20.583496,
+  "samples": 322738,
+  "decoded": 306030,
+  "decoded_pct": 94.82,
+  "failures": {
+    "live_memory_unavailable": 3372,
+    "missing_process_identity": 11169,
+    "module_not_mapped_at_sample_time": 2167
+  },
+  "unknown_samples": 7136,
+  "recovered": 0,
+  "etw_lost": 0,
+  "queue_lost": 0,
+  "session_stop": 0
+}

@@ -13,6 +13,7 @@ fn main() {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
 #[inline(never)]
 fn cpuobserver_known_sequence(mut value: u64) -> u64 {
@@ -27,6 +28,27 @@ fn cpuobserver_known_sequence(mut value: u64) -> u64 {
     }
     value
 }
+
+#[cfg(target_arch = "x86")]
+#[unsafe(no_mangle)]
+#[inline(never)]
+fn cpuobserver_known_sequence(mut value: u32) -> u32 {
+    unsafe {
+        asm!(
+            "add {value}, 3",
+            "xor {value}, 1",
+            "imul {value}, {value}, 7",
+            value = inout(reg) value,
+            options(nomem, nostack)
+        );
+    }
+    value
+}
+
+#[cfg(target_arch = "x86_64")]
+type WorkValue = u64;
+#[cfg(target_arch = "x86")]
+type WorkValue = u32;
 
 fn run() -> Result<(), String> {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
@@ -89,7 +111,7 @@ fn run() -> Result<(), String> {
             let affinity_result: Result<(), u32> = Err(0);
             let _ = tx.send((cpu, affinity_result));
 
-            let mut value = cpu as u64 + 1;
+            let mut value = cpu as WorkValue + 1;
             while Instant::now() < deadline {
                 value = cpuobserver_known_sequence(value);
                 black_box(value);
@@ -148,7 +170,7 @@ fn run() -> Result<(), String> {
 
 fn run_ephemeral_child(seconds: u64) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(seconds);
-    let mut value = std::process::id() as u64;
+    let mut value = std::process::id() as WorkValue;
     while Instant::now() < deadline {
         value = cpuobserver_known_sequence(value);
         black_box(value);

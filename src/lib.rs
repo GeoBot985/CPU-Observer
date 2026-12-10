@@ -1,6 +1,7 @@
 #[cfg(windows)]
 pub mod capture;
 pub mod decode;
+pub mod lifecycle;
 pub mod performance;
 pub mod resolver;
 #[cfg(windows)]
