@@ -23,6 +23,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use unicode_width::UnicodeWidthChar;
 
 const HISTORY_CAPACITY: usize = 100_000;
 const UI_QUEUE_CAPACITY: usize = 8_192;
@@ -307,7 +308,10 @@ fn ui_loop(
                 let ip = if controls.addresses { format!(" 0x{:016X}", row.sample.instruction_pointer) } else { String::new() };
                 let (assembly, explanation, cat) = row.decoded.as_ref().map(|d| (d.assembly.as_str(), d.explanation.as_str(), d.category)).unwrap_or(("<unresolved>", "Instruction bytes unavailable", Category::Other));
                 let style = if !controls.color { Style::default() } else { Style::default().fg(match cat { Category::Data => Color::Green, Category::Control => Color::Yellow, Category::Stack => Color::Cyan, Category::Simd => Color::Magenta, Category::System => Color::LightRed, Category::Other => if row.decoded.is_some() { Color::White } else { Color::DarkGray } }) };
-                let mut text = format!("CPU {:02} {:<22} {:<18} TID {:>6} PID {:>6}{}  {:<34}", row.sample.logical_processor, row.process, if controls.show_modules { row.module.as_str() } else { "" }, row.sample.thread_id, row.sample.process_id, ip, assembly);
+                let process = fit_column(&row.process, 22);
+                let module = fit_column(if controls.show_modules { row.module.as_str() } else { "" }, 18);
+                let assembly = fit_column(assembly, 34);
+                let mut text = format!("CPU {:02} {process} {module} TID {:>6} PID {:>6}{}  {assembly}", row.sample.logical_processor, row.sample.thread_id, row.sample.process_id, ip);
                 if controls.explanations { text.push_str("  "); text.push_str(explanation); }
                 lines.push(Line::from(Span::styled(text, style)));
             }
@@ -355,6 +359,31 @@ fn layout_areas(area: Rect, details: bool) -> [Rect; 3] {
         ])
         .split(area);
     [areas[0], areas[1], areas[2]]
+}
+
+fn fit_column(value: &str, width: usize) -> String {
+    let mut output = String::with_capacity(width);
+    let mut used = 0;
+    let value_width = value
+        .chars()
+        .map(|character| UnicodeWidthChar::width(character).unwrap_or(0))
+        .sum::<usize>();
+    let truncated = value_width > width && width > 0;
+    let content_width = width.saturating_sub(usize::from(truncated));
+    for character in value.chars() {
+        let character_width = UnicodeWidthChar::width(character).unwrap_or(0);
+        if used + character_width > content_width {
+            break;
+        }
+        output.push(character);
+        used += character_width;
+    }
+    if truncated {
+        output.push('…');
+        used += 1;
+    }
+    output.extend(std::iter::repeat_n(' ', width - used));
+    output
 }
 
 fn resolve_module(
@@ -436,6 +465,17 @@ mod tests {
                 assert!(areas.iter().all(|area| area.width == width));
             }
         }
+    }
+
+    #[test]
+    fn table_columns_have_fixed_display_widths() {
+        assert_eq!(
+            fit_column("cpuobserver_workload.exe", 22),
+            "cpuobserver_workload.…"
+        );
+        assert_eq!(fit_column("ntdll.dll", 18), "ntdll.dll         ");
+        assert_eq!(fit_column("界abcdef", 6), "界abc…");
+        assert_eq!(UnicodeWidthChar::width('界'), Some(2));
     }
 
     #[test]
