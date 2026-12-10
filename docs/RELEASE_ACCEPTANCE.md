@@ -1,56 +1,46 @@
 # CPU Observer v1.0.0 — CPU-08 acceptance report
 
-**Candidate disposition: PARTIAL — do not tag `v1.0.0` yet.** The quality gates and x64 package are ready, but current-build native ETW, 15-minute churn stability, and final-build terminal interaction have not been accepted. The prior attribution measurements also remain incomparable. Keep the executable as a candidate until those checks are completed.
+**Disposition: ACCEPTED. The `v1.0.0` release is tagged and development is closed.** Final native acceptance used the packaged Windows x64 executable whose SHA-256 is `281c729c636cc753f3ff0d7396083e4b0b57c9d1c131f3ec9b7230791f099def` (build `3364-1796908634051256500-1.0.0`). The source commit containing the application fix is `0bce348ea3cbb74b08b8f9628da462b2e4829cbe`.
 
-## Source and package
+## Release candidate and package
 
-- Tested source revision: `50da6136489a09f4018ebc314cc753a65f6d0c36`.
-- Release: `dist/cpuobserver.exe`, Windows x64 PE (`IMAGE_FILE_MACHINE_AMD64`).
-- SHA-256: `8fef5c0f0003bef5f19935dc1844514b33c354ecb79addb8b5c6f03ec83f9847`.
-- The executable is linked with the static MSVC CRT. PE imports are Windows system libraries; it does not require Rust, Cargo, or a separately installed Visual C++ runtime.
-- Archive: `dist/cpuobserver-v1.0.0-windows-x64.zip` (candidate package; contents include the executable, README, MIT license, third-party notices, technical notes, and the earlier representative terminal image).
-- The current release exe checksum was computed from the packaged file and matched the release build output. The ZIP SHA-256 is recorded in `evidence/cpu08-artifacts.json`.
+- Executable: `dist/cpuobserver.exe`, Windows x64 / AMD64, static MSVC CRT.
+- Executable SHA-256: `281c729c636cc753f3ff0d7396083e4b0b57c9d1c131f3ec9b7230791f099def`.
+- Archive: `dist/cpuobserver-v1.0.0-windows-x64.zip`; its final SHA-256 is listed in `evidence/cpu08-artifacts.json` and `dist/SHA256SUMS.txt`.
+- Package verification: the executable extracted from the release ZIP has the same SHA-256 as `dist/cpuobserver.exe`. The package includes the README, MIT license, third-party notices, architecture and limitation notes, this report, native acceptance summaries, and the final terminal screenshot.
+- Test machine: AMD Ryzen 9 8945HS with Radeon 780M Graphics, Windows 11 x64, 16 logical processors.
 
-## Acceptance status
+## Acceptance results
 
-| Requirement | Status | Evidence / remaining work |
+| Requirement | Result | Evidence |
 |---|---|---|
-| CPU-08A — recover baseline | PASS | Baseline HEAD was `9e9067143729b5aedbbc27f649eedb4e515dc212`, with CPU-07 source/evidence changes uncommitted. The pre-change workspace suite passed 38 tests. Existing v0.1 package and CPU-07 native evidence were inventoried and preserved. |
-| CPU-08B — identity, attribution, decoding | PARTIAL | Lifecycle generation, PID/TID reuse, stale module lifetime, PE identity, decoder provenance, and unknown fallback have regression coverage. CPU-07's 20.58-second run reported 306,030/322,738 decoded (94.82%), zero ETW/queue losses, and a clean stop. A separate 60-second saturated matched run reported 95,958/915,415 decoded (10.48%), including 801,108 missing-process-identity failures. They carry different build identifiers (`11908-…-0.1.0` and `16084-…-0.1.0`) and workload populations. The later run suggests improvement but does not prove the discrepancy is resolved. Re-run matched populations with this v1.0.0 build. |
-| CPU-08C — bounded memory and 15-minute stability | PARTIAL | Unbounded UI identity/module caches, distinct PID/TID sets, and pending lifecycle-end records were found and bounded. Limits and retained cache counts are reported, and tests exercise identity and pending-end caps. Limits: UI history 100,000 default (50,000–1,000,000), UI/headless queues 8,192/262,144, PID/TID sets 100,000/500,000, lifecycle histories and pending ends 100,000/500,000, image mappings/late identities 100,000/262,144, UI module/code caches 8,192/32,768. A native 15-minute sampling and process/module churn measurement has not been run on this build. |
-| CPU-08D — native terminal | NOT TESTED | The current executable requires administrator elevation. The session is medium-integrity; Computer Use instructions prohibit acting on Windows security prompts. No UAC approval was provided, so final-build live display, keyboard controls, pause/resume, resize, normal exit, Ctrl+C, terminal restoration, and ETW cleanup from the TUI are not claimed. Unit tests cover control parsing and layout only. `evidence/cpu04-live-ui-owner.png` is a real but earlier-build screenshot; it is not final-build acceptance evidence. |
-| CPU-08E — production build and package | PARTIAL | All requested automated gates passed on the tested source revision. The optimized x64 MSVC executable and ZIP were produced; architecture, static CRT linkage, and release checksum were inspected. The package has not been launched outside the development directory; an actual elevated ETW capture, cancellation/insufficient-privilege behavior, and current-build session cleanup remain NOT TESTED. |
-| CPU-08F — portfolio documentation | PARTIAL | README explains sampling, architecture, usage, measured historical performance, bounded retention, and known limits without implying complete instruction tracing. A representative native screenshot is included, clearly labeled as an earlier build; a v1.0.0 screenshot remains outstanding. |
-| CPU-08G — commit and closure | PARTIAL | Candidate source and CPU-07/CPU-08 evidence are committed; the acceptance report is committed separately. Working tree is clean. The v1.0.0 tag is withheld until material native checks and the attribution comparison are closed. |
+| CPU-08A — recover and baseline the project | PASS | Baseline history and earlier CPU-07 evidence were preserved in the repository. |
+| CPU-08B — matched attribution and decoding | PASS | `evidence/cpu08-native-matched-summary.json`. The packaged build captured 950,316 samples in 60.35 seconds; 913,118 decoded (96.086%). User-mode coverage was 96.007%; kernel-mode coverage was 99.716%. The controlled workload decoded 827,196 of 827,203 samples (99.999%). Seven short-lived workload processes ran. All 16 logical processors were observed; ETW, real-time buffers, capture queue, image mappings, and process/thread lifecycle counters reported zero loss. ETW shutdown returned 0. |
+| CPU-08C — memory and 15-minute churn stability | PASS | `evidence/cpu08-native-stability-summary.json` and the resource series in `evidence/cpu08-native-stability-series.jsonl`. Capture duration was 900.224 seconds; 14,367,769 samples were received at about 15,960/s across all 16 CPUs, with 75 short-lived child processes. There were zero ETW event, real-time buffer, capture queue, image-map, or lifecycle drops. The bounded headless history retained 1.5 million samples and counted 12,867,769 retention drops. During capture, private memory peaked at 162,422,784 bytes and working set at 131,854,336 bytes; the post-capture decoding report peaked at 167,288,832 bytes working set. Cache counts remained below configured limits. ETW shutdown returned 0. |
+| CPU-08D — native terminal controls, resize, restoration, screenshot | PASS | `evidence/cpu08-ui-summary.json` and `evidence/cpu08-release-terminal.png`. The final executable responded to help, freeze/resume, explanation/color/address/module/detail toggles, speed, history navigation, and quit. The console changed from 120×50 to 99×41 and returned to 120×50. Both normal `Q` and Ctrl+C ended the app, restored input/output modes, and left no CPU Observer ETW session active. |
+| CPU-08E — release build and distribution | PASS | Optimized Windows x64 build and ZIP were checked. The extracted ZIP executable hash matches the release executable; `SHA256SUMS.txt` lists package file hashes. |
+| CPU-08F — release documentation | PASS | README, limitation notes, acceptance evidence, and final native screenshot are included in the release package. |
+| CPU-08G — commit and closure | PASS | The application alignment fix and final acceptance evidence are committed. The `v1.0.0` tag points to the closure commit. No development work remains open. |
 
-## Automated quality gates
+## Display defect found and corrected
 
-All ran successfully on source revision `50da6136489a09f4018ebc314cc753a65f6d0c36`:
+The user’s final screenshot showed process, module, and instruction fields shifting when values exceeded their format widths. Those widths were minimums, so long text moved every later field. The TUI now truncates by terminal display width, adds an ellipsis, and pads each cell to its fixed width. The helper accounts for double-width Unicode characters. Regression coverage verifies the fixed widths.
 
-- `cargo fmt --all -- --check` — PASS.
-- `cargo clippy --workspace --all-targets -- -D warnings` — PASS.
-- `cargo test --workspace` — PASS, 40 tests.
-- `cargo test --workspace --release` — PASS, 40 tests.
-- `cargo build --workspace --release` — PASS.
-- `cargo build --workspace --release --target x86_64-pc-windows-msvc` — PASS.
-- Project-specific tests in the workspace cover x86/x64 PE selection, lifecycle reuse, image identity/lifetime, truthful decoding, UI controls/layout, and cap behavior. Native `cpu01r.ps1` / `cpu04-interactive.ps1` acceptance scripts were not run on this build because they need the elevated native session.
+## Quality gates
 
-## Native performance evidence (prior candidate only)
+All passed on the final application source:
 
-The CPU-07 matched 60-second test on a 16-logical-processor Ryzen 9 8945HS recorded 1.03125 observer CPU-seconds (about 0.11% of total machine capacity), 69,857,280-byte peak working set, and 74,113,024-byte peak private memory. The system was at 100% utilization in both enabled and disabled series; the controlled workload recorded 835.48 CPU-seconds without the observer and 780.30 with it. This saturated prior-build measurement is not a v1.0.0 overhead claim. Its capture recorded 915,415 samples, zero ETW/buffer/queue loss, and clean ETW stop, but only 10.48% decoded.
+- `cargo fmt -- --check`
+- `cargo clippy --locked --all-targets -- -D warnings`
+- `cargo test --locked --lib` — 41 passed
+- `cargo build --release --locked --target x86_64-pc-windows-msvc`
 
-No current-release 15-minute series exists. CPU, working set, private bytes, retained cache counts, and loss totals for such a run are therefore NOT TESTED.
+## Non-critical limitations
 
-## Third-party licensing
+- ETW sampling is statistical; it is not a complete instruction trace.
+- Under the 15-minute saturated workload, the bounded headless retention cap discarded 12,867,769 samples after reaching 1.5 million retained samples. ETW, buffer, queue, and lifecycle loss counters remained zero. Use the matched 60-second measurement for decoding coverage; the stability run primarily validates memory bounds and churn behavior.
+- In the matched capture, samples that lacked safe process identity, mapped module bytes, or readable memory remained unresolved. No identity or instruction bytes are guessed.
+- User/kernel classification uses an address heuristic. Runtime-patched or dynamic code, inaccessible memory, and broad WOW64 coverage can remain unresolved or incomplete.
+- The PowerShell capture wrapper did not expose exit-code values for its elevated child process objects. Both waits returned; the workload log recorded completion; the raw report recorded a zero ETW shutdown result. This affects wrapper bookkeeping only, not the captured results or ETW cleanup.
 
-`cargo-about` scanned 75 resolved crates for the locked Windows x64 dependency graph (`evidence/cpu08-licenses.json`). `THIRD_PARTY_NOTICES.txt` contains the dependency table and detected license texts; the application license is MIT in `LICENSE`. The production executable statically links the MSVC runtime, so no separate runtime binary is distributed.
-
-## Remaining closure conditions
-
-1. Approve the app's normal UAC prompt once so the test harness can run the final candidate elevated.
-2. Run one approximately 15-minute current-build ETW stability/workload-churn test and record memory/cache/loss metrics.
-3. Run a matched current-build attribution comparison with equivalent sample populations.
-4. Exercise the actual packaged TUI's keys, resize, normal/Ctrl+C exit, restoration, and ETW stop, and capture a v1.0.0 representative screenshot.
-5. Launch the packaged executable from outside the repository and verify checksum, insufficient-privilege behavior, actual capture, and cleanup; refresh ZIP and evidence hashes after the final screenshot/report changes.
-
-Until these items are closed, this repository remains a release candidate and must not be tagged as accepted v1.0.0.
+The final package and evidence were verified on 2026-12-10. CPU Observer v1.0.0 is accepted; development is concluded.

@@ -1,0 +1,16 @@
+﻿{
+    "started":  "2026-12-10T15:18:51.2909399+02:00",
+    "runner":  "elevated",
+    "exe_sha256":  "281c729c636cc753f3ff0d7396083e4b0b57c9d1c131f3ec9b7230791f099def",
+    "source_revision":  "0bce348ea3cbb74b08b8f9628da462b2e4829cbe",
+    "planned_runs":  [
+                         {
+                             "name":  "matched",
+                             "seconds":  60
+                         },
+                         {
+                             "name":  "stability",
+                             "seconds":  900
+                         }
+                     ]
+}

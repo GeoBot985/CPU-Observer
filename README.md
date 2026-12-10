@@ -23,7 +23,7 @@ The Rust application uses a native ETW system logger for sampled-profile and pro
 - Administrator elevation and the Windows `SeSystemProfilePrivilege` for system-wide ETW capture. Windows displays its normal UAC prompt.
 - No Rust installation, Cargo, or network connection is needed to run the release executable.
 
-Extract `cpuobserver-v1.0.0-windows-x64.zip` and run `cpuobserver.exe` in a Windows terminal. Press `H` for the in-app control summary. `Q`, `Esc`, or Ctrl+C exits; `Space` freezes/resumes the display while capture continues. The release archive contains the executable, this README, the MIT license, and third-party notices.
+Extract `cpuobserver-v1.0.0-windows-x64.zip` and run `cpuobserver.exe` in a Windows terminal. Press `H` for the in-app control summary. `Q`, `Esc`, or Ctrl+C exits; `Space` freezes/resumes the display while capture continues. The release archive includes the executable, README, license, third-party notices, release and architecture documentation, aggregate acceptance summaries, and final native screenshot.
 
 For development, install the x64 MSVC Rust toolchain and build with:
 
@@ -37,7 +37,7 @@ Useful commands include `cpuobserver.exe --version`, `cpuobserver.exe --diagnost
 
 The interface history defaults to 100,000 rows (configurable from 50,000 to 1,000,000). Its live queue holds 8,192 samples; the headless queue holds 262,144. Process/thread identity sets cap at 100,000/500,000 IDs, lifecycle histories and unmatched end records at 100,000/500,000, image mappings and late-identity records at 100,000/262,144, and UI module/decode caches at 8,192/32,768 entries. Caches clear at their limit or stop accepting new records; ETW/UI queue overflow and dropped identity records are counted. Samples may be dropped or remain unknown under pressure, so a full queue never implies a complete trace.
 
-In the CPU-07 matched 60-second capture on a 16-logical-processor Ryzen 9 8945HS, the observer used 1.03 CPU-seconds (about 0.11% of total machine capacity), with peak working set 69,857,280 bytes and peak private bytes 74,113,024 bytes. The machine was saturated by the controlled workload. This is prior-candidate evidence, not a measurement of the final v1.0.0 release; see `evidence/cpu07-matched-performance.json` and the CPU-08 acceptance report for the current release status.
+In the final-build matched 60-second capture on a 16-logical-processor Ryzen 9 8945HS, the observer decoded 913,118 of 950,316 samples (96.086%), with 827,196 of 827,203 samples decoded for the controlled workload process. During the 15-minute churn run, capture-time private memory peaked at 162,422,784 bytes and working set at 131,854,336 bytes. Headless retention is capped at 1.5 million samples; the saturated run counted 12,867,769 retention drops, with zero ETW, real-time buffer, capture queue, image-map, or lifecycle drops. See [CPU-08 acceptance](docs/RELEASE_ACCEPTANCE.md), `evidence/cpu08-native-matched-summary.json`, and `evidence/cpu08-native-stability-summary.json` for details.
 
 ## Known limitations
 
@@ -45,16 +45,16 @@ In the CPU-07 matched 60-second capture on a 16-logical-processor Ryzen 9 8945HS
 - Instruction resolution can fail for inaccessible, dynamically generated, modified, unmapped, or identity-ambiguous code. Unsupported instructions may be shown with decoded assembly and a fallback explanation; undecodable bytes are never presented as a decoded instruction.
 - WOW64 mode selection is implemented from PE metadata, but coverage is incomplete and depends on available process and module identity evidence.
 - User/kernel classification is an instruction-address heuristic. Kernel module and image availability varies by Windows permissions and image matching.
-- CPU-07 native runs disagree materially on attribution/decoding coverage (94.82% decoded in one 20-second controlled run; 10.48% in a separate saturated 60-second matched run, where 801,108 of 915,415 samples lacked process identity). They used different build identifiers and are not directly comparable. CPU-08 records this as unresolved until reproduced with one current build and equivalent populations.
-- The repository's existing native terminal screenshot is from an earlier validation build. See `evidence/cpu04-live-ui-owner.png`; it is representative of the interface, not a v1.0.0 acceptance screenshot.
+- A small portion of live samples can remain unresolved when identity, module mapping, or instruction bytes are unavailable. The matched final-build test records these counts and leaves them unknown rather than guessing.
+- Saturated headless runs can exceed the bounded 1.5-million-sample retention capacity. Retention drops are counted separately from ETW and queue losses.
 
 See [docs/LIMITATIONS.md](docs/LIMITATIONS.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and [docs/RELEASE_ACCEPTANCE.md](docs/RELEASE_ACCEPTANCE.md) for implementation notes and evidence status. SHA-256 hashes for the release files are in `SHA256SUMS.txt` alongside the executable.
 
 ## Representative terminal view
 
-This is an owner-supplied native capture from the earlier CPU-04 validation build. The current release acceptance report identifies the final-build screenshot as incomplete.
+This is the final v1.0.0 executable running with live native ETW samples. The display columns stay aligned when long process, module, and instruction values are truncated.
 
-![CPU Observer live terminal, earlier validation build](evidence/cpu04-live-ui-owner.png)
+![CPU Observer v1.0.0 live terminal](evidence/cpu08-release-terminal.png)
 
 ## License
 
