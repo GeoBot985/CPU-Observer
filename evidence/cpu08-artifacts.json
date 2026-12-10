@@ -1,0 +1,23 @@
+{
+  "version": "1.0.0",
+  "source_revision": "50da6136489a09f4018ebc314cc753a65f6d0c36",
+  "executable": "C:\\Users\\Geo\\Documents\\ChatGPT\\CPU Observer\\dist\\cpuobserver.exe",
+  "executable_sha256": "8fef5c0f0003bef5f19935dc1844514b33c354ecb79addb8b5c6f03ec83f9847",
+  "archive": "C:\\Users\\Geo\\Documents\\ChatGPT\\CPU Observer\\dist\\cpuobserver-v1.0.0-windows-x64.zip",
+  "archive_sha256": "e8b7e331560ed6e6a6a654b2e712e2f73a2a3230a05cafc9e4cd9f7de7109ba2",
+  "executable_bytes": 1466880,
+  "architecture": "AMD64 / x86_64-pc-windows-msvc",
+  "crt": "static MSVC CRT; no VCRUNTIME140/UCRT imports",
+  "package_entries": [
+    "cpuobserver.exe",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.txt",
+    "SHA256SUMS.txt",
+    "docs/ARCHITECTURE.md",
+    "docs/LIMITATIONS.md",
+    "docs/RELEASE_ACCEPTANCE.md",
+    "evidence/cpu04-live-ui-owner.png"
+  ],
+  "created": "2026-12-10T13:54:10.8966265+02:00"
+}
